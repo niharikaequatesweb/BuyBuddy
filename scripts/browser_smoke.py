@@ -23,8 +23,10 @@ with sync_playwright() as p:
     page.locator("#review input[type=checkbox]").check()
     page.get_by_role("button",name="Approve & save").click()
     expect(page.locator("#review")).to_contain_text("Review complete")
+    assert page.locator(".inspector").evaluate("(e) => e.scrollHeight <= e.clientHeight + 1"), "review card clipped by inspector"
     page.screenshot(path=str(root/"desktop-cold.png"),full_page=True)
     page.get_by_role("button",name="New conversation").click()
+    expect(page.locator("#toast")).to_be_hidden()
     page.get_by_role("button",name="Similar checkout issue").click()
     page.locator("#send").click()
     expect(page.locator("#trace .path")).to_have_text("Memory-assisted")
