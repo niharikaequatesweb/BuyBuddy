@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BuyBuddy | Support workspace</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top"><div class="brand"><div class="logo">B<span>+</span></div><div><h1>BuyBuddy</h1><p>Customer support workspace</p></div></div><div class="head-actions"><span id="mode" class="mode">Connecting…</span><button id="check" class="secondary">Test connection</button></div></header>
+<main>
+<section class="intro"><div><p class="eyebrow">MEKO CONTEXTCON · TRACK 2</p><h2>Never solve it twice.</h2><p>Trace a support case from first investigation to a verified, reusable learning.</p></div><div class="notice">Synthetic demo only. No real payments or customer information.</div></section>
+<div class="layout">
+<section class="sidebar panel"><h3>Demo cases</h3><p class="muted">Choose a case to load a prompt.</p>
+<div class="case-list" id="cases">
+<button data-message="My payment was deducted but the order was not confirmed. BB-1001" data-category="finance"><span class="dot finance"></span><div><b>Payment, no order</b><small>BB-1001 · Finance · cold</small></div></button>
+<button data-message="Checkout completed but the app shows no order. BB-1002" data-category="technical"><span class="dot technical"></span><div><b>Similar checkout issue</b><small>BB-1002 · Technical · warm</small></div></button>
+<button data-message="Payment successful, but can you check my existing order? BB-1003" data-category="technical"><span class="dot technical"></span><div><b>Existing order</b><small>BB-1003 · match guardrail</small></div></button>
+<button data-message="I was charged twice. BB-2001" data-category="finance"><span class="dot finance"></span><div><b>Duplicate charge</b><small>BB-2001 · human escalation</small></div></button>
+<button data-message="My parcel is overdue and has not arrived. BB-3001" data-category="logistics"><span class="dot logistics"></span><div><b>Delivery delay</b><small>BB-3001 · Logistics</small></div></button>
+</div>
+<hr><h3>Specialists</h3><div class="agent"><span class="dot finance"></span>Finance <small>Payments & refunds</small></div><div class="agent"><span class="dot technical"></span>Technical <small>Checkout & app</small></div><div class="agent"><span class="dot logistics"></span>Logistics <small>Delivery & returns</small></div>
+</section>
+<section class="panel chat">
+<div class="panel-head"><div><h3>Support chat</h3><p class="muted">Ask in your own words</p></div><button id="reset" class="secondary">New conversation</button></div>
+<div id="messages" class="messages" role="log" aria-live="polite"><div class="bubble assistant"><div class="bubble-label">BuyBuddy</div>Hi! Tell me what went wrong, including a synthetic demo case ID. I’ll route your issue and check shared memory before investigating.</div></div>
+<form id="chat-form"><div class="category-row" id="categories"><button type="button" data-value="" class="selected">Auto route</button><button type="button" data-value="finance">Finance</button><button type="button" data-value="technical">Technical</button><button type="button" data-value="logistics">Logistics</button></div><label class="sr" for="query">Support question</label><div class="composer"><textarea id="query" rows="2" maxlength="500" required placeholder="I paid but didn't receive an order confirmation. BB-1001"></textarea><button type="submit" id="send">Send <span aria-hidden="true">↑</span></button></div></form>
+</section>
+<aside class="panel inspector"><h3>Resolution trace</h3><p class="muted">Evidence, retrieved memory and review</p><div id="trace" class="empty">Run a demo case to see its agent trace.</div><div id="review"></div></aside>
+</div>
+<section class="panel results"><div class="panel-head"><div><h3>Measured performance</h3><p class="muted">Actual server response time and billed model token usage, when available.</p></div><button id="refresh" class="secondary">Refresh</button></div><div id="metrics" class="metric-grid"></div><p class="footnote">A fresh local state or dedicated Meko datapack is needed for a true cold run. Local mode does not benchmark Meko; missing token usage is not estimated.</p></section>
+</main><div id="toast" role="status" aria-live="polite"></div>
+</body></html>

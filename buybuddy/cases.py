@@ -1,0 +1,88 @@
+"""Fictional, read-only commerce fixtures; no real actions or customer records."""
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    issue: str
+    agent: str
+    evidence: tuple[str, ...]
+    conditions: tuple[str, ...]
+    verified: bool
+    response: str
+    handoff: str | None = None
+
+CASES = {c.id: c for c in [
+    Case("BB-1001","payment_order_mismatch","finance",
+         ("Synthetic payment: CAPTURED", "Synthetic checkout: NO_ORDER", "Mock reconciliation: VERIFIED"),
+         ("captured", "missing_order", "reconciliation_verified"), True,
+         "The demo payment was captured, but no order record existed. Finance and Technical verified the mismatch and the synthetic reconciliation result. Do not pay again. This is a simulated support outcome.", "technical"),
+    Case("BB-1002","payment_order_mismatch","technical",
+         ("Synthetic checkout: NO_ORDER", "Synthetic payment: CAPTURED", "Mock reconciliation: VERIFIED"),
+         ("captured", "missing_order", "reconciliation_verified"), True,
+         "The demo checkout has no order despite a captured payment. The current case meets the approved reconciliation conditions; the synthetic reconciliation result was verified. Do not make another payment.", "finance"),
+    Case("BB-1003","existing_order","technical",
+         ("Synthetic payment: CAPTURED", "Synthetic order: CONFIRMED"),
+         ("captured", "order_exists"), True,
+         "This demo order already exists and its payment is captured. No duplicate order or reconciliation is needed."),
+    Case("BB-2001","duplicate_charge","finance",
+         ("Synthetic payment audit: TWO_CAPTURED", "Automatic refund eligibility: UNKNOWN"),
+         ("duplicate_charge", "manual_review_required"), False,
+         "Two captured entries appear in the synthetic audit. A human reviewer must verify refund eligibility. No refund has been issued."),
+    Case("BB-2002","duplicate_charge","finance",
+         ("Synthetic payment audit: TWO_CAPTURED", "Automatic refund eligibility: UNKNOWN"),
+         ("duplicate_charge", "manual_review_required"), False,
+         "The synthetic audit shows two captured entries. This requires manual review; no refund has been issued."),
+    Case("BB-3001","delivery_delay","logistics",
+         ("Synthetic shipment: IN_TRANSIT", "Estimated delivery: OVERDUE"),
+         ("in_transit", "overdue"), True,
+         "The demo parcel is still in transit and past its estimated date. The verified status supports a carrier investigation, not a claim that the parcel was delivered."),
+    Case("BB-3002","delivery_delay","logistics",
+         ("Synthetic shipment: IN_TRANSIT", "Estimated delivery: OVERDUE"),
+         ("in_transit", "overdue"), True,
+         "This demo parcel is overdue but still in transit. The appropriate follow-up is a carrier investigation."),
+]}
+# Approved, generalized playbooks — the application only writes one after review.
+PLAYBOOKS = {
+    "payment_order_mismatch": {
+        "conditions":["captured","missing_order","reconciliation_verified"],
+        "resolution":"Verify captured payment and missing order using the same checkout reference. Do not charge again; hand off the mismatch to authorized reconciliation and confirm the result.",
+        "query":"captured payment successful checkout missing order confirmation order reconciliation",
+    },
+    "delivery_delay": {
+        "conditions":["in_transit","overdue"],
+        "resolution":"Verify current in-transit and overdue statuses. Initiate the authorized carrier investigation; do not claim delivery or loss without evidence.",
+        "query":"shipment still in transit overdue missing delivery carrier investigation",
+    },
+    "duplicate_charge":{
+        "conditions":["duplicate_charge","manual_review_required"],
+        "resolution":"Verify both captured charge records and hand off to a human to determine refund eligibility; no automatic refund or promise.",
+        "query":"duplicate charge two captured payment records manual refund eligibility review",
+    },
+    "existing_order":{
+        "conditions":["captured","order_exists"],
+        "resolution":"Verify the existing confirmed order; do not recreate or reconcile a duplicate order.",
+        "query":"captured payment existing confirmed order avoid duplicate order",
+    },
+}
+
+def learning_for(case: Case, agent: str, ticket_id: str) -> dict:
+    playbook=PLAYBOOKS[case.issue]
+    return {"schema":"BuyBuddy/v1","resolution_id":"RES-"+ticket_id,
+            "issue":case.issue,"conditions":playbook["conditions"],
+            "resolution":playbook["resolution"],"validation":"approved",
+            "policy_version":"demo-v1","source_agent":agent,
+            "source_ticket":ticket_id}
+
+def is_applicable(record: dict, case: Case) -> bool:
+    conditions=record.get("conditions")
+    if not isinstance(conditions,list) or not all(isinstance(c,str) for c in conditions):
+        return False
+    return (
+        record.get("schema")=="BuyBuddy/v1" and record.get("validation")=="approved"
+        and record.get("policy_version")=="demo-v1" and record.get("issue")==case.issue
+        and record.get("resolution")==PLAYBOOKS[case.issue]["resolution"]
+        and set(conditions)==set(case.conditions)
+        and isinstance(record.get("resolution_id"),str)
+        and record.get("source_agent") in {"finance","technical","logistics"}
+    )

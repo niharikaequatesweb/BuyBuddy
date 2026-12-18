@@ -1,0 +1,12 @@
+services:
+  buybuddy:
+    build: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    env_file: .env
+    environment:
+      STATE_DB: /app/.state/buybuddy.sqlite3
+    volumes:
+      - buybuddy-state:/app/.state
+volumes:
+  buybuddy-state:

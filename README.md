@@ -1,8 +1,179 @@
-we are going to make a project related to the online shopping .
-# we need 3 agents here -
-1 agent is for finance 
-2 agent is for logistics
-3 agent is for technical 
-now the project is related to ecommerce project having the 1 agent finance working like Payments, pricing, refunds, and costs
-2 agent logistics for the Shipping, delivery, inventory, and order tracking notes
-3  agent technical related to the Stack, database schema, APIs, and bugs
+# BuyBuddy — Never Solve It Twice
+
+**Meko ContextCon Hackathon · Track 2: Agentic Support**  
+**Domain:** E-commerce customer support  
+**Meeting:** 6 December 2026
+
+BuyBuddy is a prototype multi-agent support assistant that learns from solved customer problems. Instead of three agents repeatedly investigating the same issue, they use a common Meko datapack to search approved resolutions and support knowledge before reasoning from scratch. Every validated fix can make later support faster, more consistent and less expensive.
+
+## The problem
+
+E-commerce customer issues often cross team boundaries. A customer may have paid successfully but received no order confirmation. Finance can verify the payment, Technical can investigate order creation, and Logistics may need to check fulfillment. Without shared context, each team repeats checks, asks the customer the same questions and spends additional time and LLM tokens.
+
+## What BuyBuddy will do
+
+- **Search before solving:** retrieve relevant resolutions and policy/runbook content before generating new troubleshooting steps.
+- **Route intelligently:** classify natural-language questions; customers don't need to know the correct support category.
+- **Collaborate across agents:** share validated case findings and hand off related work with context.
+- **Learn from every fix:** capture verified reusable resolutions and human-approved outcomes.
+- **Measure the impact:** compare actual first-time and memory-assisted resolution latency and LLM usage.
+
+## Three specialized agents
+
+| Agent | Responsibilities | Example |
+| --- | --- | --- |
+| Finance | Payments, refunds, failed transactions, duplicate charges and billing discrepancies | Payment debited but order not confirmed |
+| Technical | App errors, account/access issues, order placement failures and technical troubleshooting | Checkout succeeded but order creation failed |
+| Logistics | Order tracking, delayed or missing shipments, returns and replacements | Parcel marked delivered but not received |
+
+The router is an orchestration component, not a fourth support specialist.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[Customer chatbot] --> B[Intent and routing]
+    B --> F[Finance agent]
+    B --> T[Technical agent]
+    B --> L[Logistics agent]
+    F <--> M[Shared Meko datapack]
+    T <--> M
+    L <--> M
+    M --> R{Relevant approved resolution?}
+    R -->|Yes| S[Validate against current case]
+    R -->|No| N[LLM and authorized tools]
+    S --> Q{Resolved and verified?}
+    N --> Q
+    Q -->|Yes| V[Save reusable validated learning]
+    Q -->|No| H[Human support handoff]
+    H -->|Verified fix| V
+    V --> M
+    Q -->|Yes| C[Customer response]
+    H -->|Pending| C
+```
+
+The prototype can use one private Meko datapack for the prototype, with distinct agent identities for attribution. Agents must search before solving. If team members use separate Meko accounts, an authorized maintainer promotes verified learnings to Collective Memory or shared knowledge before others can retrieve them.
+
+See [Technical architecture](docs/architecture.md) for the integration design and [Demo and measurement plan](docs/demo-plan.md) for the testing protocol.
+
+## Customer support flow
+
+1. Start a conversation through the chatbot; optional categories help the customer.
+2. Detect the issue category and assign the correct specialist.
+3. Search the Meko datapack and knowledge base.
+4. Use a relevant, approved fix only after checking the customer's actual case.
+5. On a miss, use an LLM and authorized mock tools; collaborate with another agent if needed.
+6. Escalate unresolved, sensitive or uncertain cases to a human.
+7. Record only validated, reusable findings and promote them where needed.
+8. Return a clear answer and track the resolution path and metrics.
+
+## Demonstration
+
+| Scenario | First-time resolution | Memory-assisted resolution |
+| --- | --- | --- |
+| Example | Finance investigates a paid-but-unconfirmed order with Technical | Technical handles a similar checkout issue and retrieves the approved fix |
+| Resolution path | New reasoning and investigation | Retrieved resolution plus current-case verification |
+| Response time target | 15 seconds | 5 seconds |
+| LLM usage | Higher (to be measured) | Lower (to be measured) |
+
+The response-time figures are illustrative targets from the meeting, **not benchmark results**. The team will report measured results from prototype runs.
+
+## Prototype scope and status
+
+- Chatbot-first interface; voice is a possible later enhancement.
+- Three specialist agents with a shared memory and knowledge layer.
+- Synthetic e-commerce support data; no real customer or payment records.
+- Human escalation and approved-learning feedback loop.
+- Measured comparison of cold and memory-assisted cases.
+
+The repository now contains a runnable FastAPI chatbot, a deterministic synthetic investigator with optional real LLM calls, and a Meko MCP adapter. Local demo mode requires no credentials. Live Meko mode requires your own API key and datapack; it is not silently emulated. Unit and local MCP transport tests are included; live Meko Cloud access and benchmark results remain to be verified with your credentials.
+
+## Run the prototype
+
+### Windows (PowerShell or VS Code terminal)
+
+From this repository's root directory:
+
+```powershell
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+.venv\Scripts\python.exe -m uvicorn buybuddy.app:app --host 127.0.0.1 --port 3000
+```
+
+Then open **http://127.0.0.1:3000**. If Python is installed without the Windows launcher, use `python -m venv .venv` instead.
+
+### Linux / macOS
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cp .env.example .env
+.venv/bin/python -m uvicorn buybuddy.app:app --host 127.0.0.1 --port 3000
+```
+
+### Docker
+
+Copy `.env.example` to `.env`, then run:
+
+```bash
+docker compose up --build
+```
+
+The Compose profile binds port 3000 to loopback. The GitHub Actions workflow builds and starts a fresh Compose service, checks the HTTP endpoint, and runs a Chromium smoke test. Check the workflow result before marking Docker/browser tests passed.
+
+## Connect your own Meko datapack (live mode)
+
+1. Open [Meko Cloud](https://cloud.mekodata.ai/) and create a **private** datapack, e.g. `buybuddy-support-demo`. Use a test datapack, not personal or production memory.
+2. Upload [support-policies.md](data/knowledge-base/support-policies.md) to its knowledge base and wait for indexing.
+3. In Meko's Settings > API Keys, generate a key with the needed datapack access. Copy your datapack ID from its Connect dialog.
+4. In the ignored local `.env` file, set:
+   ```dotenv
+   MEMORY_MODE=meko
+   MEKO_URL=https://mcp.mekodata.ai/mcp
+   MEKO_API_KEY=YOUR_MEKO_API_KEY
+   MEKO_DATAPACK_ID=YOUR_DATAPACK_ID
+   REVIEW_TOKEN=YOUR_OWN_RANDOM_REVIEWER_PASSWORD
+   STATE_DB=.state/meko-demo.sqlite3
+   ```
+5. Restart the server, choose **Test connection**, and verify the live datapack check succeeds.
+6. Optionally set `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL` for actual LLM investigation calls. No key means the app uses mock evidence and rule-based investigation; its token count is unavailable on first-time cases.
+
+Never paste actual API keys into GitHub, a chat, or app screenshots. Keep secrets locally. This app is a localhost-only hackathon prototype, not a production customer-facing deployment.
+
+### Live demo walkthrough
+
+- In a fresh test datapack, select **Payment, no order (BB-1001)**. Send the query, inspect the Finance → Technical handoff, evidence and cold search. Confirm the review checkbox, enter your local `REVIEW_TOKEN` in live mode, and select **Approve & save**.
+- Wait for Meko to make the stored learning searchable if necessary. Start a new conversation. Select **Similar checkout issue (BB-1002)**. Technical searches the same datapack and should retrieve the approved learning originating from Finance. No new LLM call is needed when the exact playbook applies.
+- Select **Existing order (BB-1003)**. A payment match is not enough to reuse a missing-order fix.
+- Select **Duplicate charge (BB-2001)** to test human approval of an escalation-only playbook. The app never asserts that a refund actually occurred.
+- See actual timing and measured token usage in the dashboard. Cold versus warm latencies are observational, not guaranteed.
+- Separate Meko user accounts require the documented maintainer approval/promotion process; this app intentionally does not auto-promote memories.
+
+## Verification
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+The test suite uses synthetic commerce fixtures, local persistence, and a separate MCP-over-HTTP test server. That transport test exercises the actual SDK but is **not** a live Meko Cloud test. Test live credentials privately via the browser connection check; run the cold/warm walkthrough thereafter. The CI smoke test exercises local demo mode only. It reviews cold approval, warm cross-agent memory reuse, guardrails, human escalation, metrics and a mobile layout in Chromium and saves screenshots as workflow artifacts.
+
+## Repository guide
+
+| File | Purpose |
+| --- | --- |
+| `buybuddy/` | FastAPI service, routing, synthetic cases, persistent state and Meko adapter |
+| `static/` | Responsive chat interface and measurement dashboard |
+| `tests/` | App and MCP transport tests |
+| [docs/architecture.md](docs/architecture.md) | Components, Meko datapack integration, data model, safeguards and implementation roadmap |
+| [docs/demo-plan.md](docs/demo-plan.md) | First-time and repeat-case scripts, validation, metrics and acceptance criteria |
+| [data/knowledge-base/support-policies.md](data/knowledge-base/support-policies.md) | Synthetic demo policies suitable for manual ingestion into a test datapack |
+
+## Official Meko resources
+
+- [What is Meko?](https://docs.mekodata.ai/concepts/what-is-meko/)
+- [Datapacks and sharing](https://docs.mekodata.ai/concepts/datapacks/)
+- [MCP tool reference](https://docs.mekodata.ai/reference/mcp-server/)
+- [Quick start](https://docs.mekodata.ai/quick-start/)
+
+> Hackathon goal: If one agent solved a problem yesterday, the next agent should be able to benefit from that validated learning today.
