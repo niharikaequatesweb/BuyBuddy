@@ -20,6 +20,7 @@ def knowledgebase_search(query:str,agent_id:str,conversation_id:str,datapack_id:
 def memory_add(text:str,agent_id:str,conversation_id:str,datapack_id:str)->dict:
     assert datapack_id=="test-datapack"
     id=str(uuid4())
-    memories.append({"memory_id":id,"text":text,"agent_id":agent_id})
-    return {"memory_id":id,"success":True}
+    memories.append({"id":id,"memory":text,"agent_id":agent_id})
+    return {"results":[{"id":id,"memory":text,"event":"ADD","actor_id":"test","role":"user"}]}
 app=mcp.streamable_http_app()
+

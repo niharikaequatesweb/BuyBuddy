@@ -104,3 +104,16 @@ provider errors, datapack identifiers and learning identifiers are not published
 The run reports two paired measurements, not a statistically representative
 benchmark. The agent IDs are three logical roles under one account, not separate
 teammate credentials. The public Render demo remains unchanged.
+
+### Recover an uncertain first write
+
+The provider documents memory_add as a results array containing ADD events with
+id and memory text. The adapter now validates the exact submitted text in that
+response. A previous attempt returned an unrecognized reply and may have saved
+the first approved learning. For this recovery only, use request mode resume:
+the first learning must already exist, be human-approved and Finance-authored,
+and be retrieved by Technical. It will never be written again. The second case
+must be cold and have its real LLM decision verified before its single write.
+The report explicitly leaves first-pair cold latency and tokens null; no
+historical measurement is invented. If the previous learning is not found, stop
+and inspect the private datapack rather than retry an uncertain write.

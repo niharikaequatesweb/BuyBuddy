@@ -31,3 +31,10 @@ class SafeReportTest(unittest.TestCase):
         data=report()
         data["results"][0]["cold_tokens"]=None
         self.assertIsNone(safe_report(json.dumps(data,indent=2))[0]["cold_tokens"])
+
+    def test_resume_no_invented_cold_measurements(self):
+        data=report()
+        data["results"][0].update(reused_existing=True,agents=["finance"],cold_ms=None,cold_tokens=None)
+        self.assertIsNone(safe_report(json.dumps(data,indent=2),resume=True)[0]["cold_ms"])
+        data["results"][0]["cold_ms"]=99
+        with self.assertRaises(ValueError):safe_report(json.dumps(data,indent=2),resume=True)

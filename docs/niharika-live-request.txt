@@ -1,2 +1,2 @@
-full
-Explicit request to verify GPT-OSS 120B and complete two synthetic cold/warm pairs; check both cold cases before writing.
+resume
+Recover the first uncertain write without duplicate memory, test exact Technical readback, then verify the new Logistics pair.

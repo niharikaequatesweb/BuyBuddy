@@ -20,7 +20,7 @@ def number(value, integer=False):
     return value
 
 
-def safe_report(output):
+def safe_report(output, resume=False):
     # Never print the original provider output, IDs, free text, or tracebacks.
     start = output.find('{\n  "mode": "live_meko"')
     if start < 0:
@@ -31,12 +31,18 @@ def safe_report(output):
         raise ValueError("missing pair")
     safe = []
     for row, (a, b, recipient, agents) in zip(rows, PAIRS):
-        if (row["cold_case"], row["warm_case"], row["recipient"], row["agents"]) != (a, b, recipient, agents):
+        existing=resume and a=="BB-1001"
+        if row.get("reused_existing",False) is not existing:
+            raise ValueError("unexpected resumed status")
+        if existing and (row["cold_ms"] is not None or row["cold_tokens"] is not None):
+            raise ValueError("resumed case cannot claim a cold measurement")
+        expected_agents=["finance"] if existing else agents
+        if (row["cold_case"], row["warm_case"], row["recipient"], row["agents"]) != (a, b, recipient, expected_agents):
             raise ValueError("unexpected case/agent")
         if type(row["escalation_required"]) is not bool:
             raise ValueError("invalid escalation status")
-        safe.append(dict(cold_case=a, warm_case=b, recipient=recipient, agents=agents,
-                         cold_ms=number(row["cold_ms"]), warm_ms=number(row["warm_ms"]),
+        safe.append(dict(cold_case=a, warm_case=b, recipient=recipient, agents=expected_agents, reused_existing=existing,
+                         cold_ms=None if existing and row["cold_ms"] is None else number(row["cold_ms"]), warm_ms=number(row["warm_ms"]),
                          cold_tokens=number(row["cold_tokens"], integer=True),
                          warm_tokens=number(row["warm_tokens"], integer=True),
                          escalation_required=row["escalation_required"]))
@@ -45,8 +51,8 @@ def safe_report(output):
 
 def main():
     mode = Path("docs/niharika-live-request.txt").read_text().splitlines()[0].strip()
-    if mode not in {"connectivity", "full"}:
-        raise SystemExit("Invalid test request. Choose connectivity or full.")
+    if mode not in {"connectivity", "full", "resume"}:
+        raise SystemExit("Invalid test request. Choose connectivity, full or resume.")
     missing = [name for name in REQUIRED if not os.getenv(name, "").strip()]
     if missing:
         raise SystemExit("Missing environment secret names: " + ", ".join(missing))
@@ -55,8 +61,10 @@ def main():
     if os.getenv("LLM_BASE_URL") not in ALLOWED_LLM:
         raise SystemExit("LLM endpoint must be the official Groq or OpenAI HTTPS API.")
     cmd = [sys.executable, "-m", "scripts.verify_live"]
-    if mode == "full":
+    if mode in {"full","resume"}:
         cmd.append("--confirm-private-datapack-write")
+    if mode=="resume":
+        cmd.append("--resume-first-pair")
     try:
         run = subprocess.run(cmd, capture_output=True, text=True, timeout=720)
     except subprocess.TimeoutExpired:
@@ -64,6 +72,8 @@ def main():
     output = run.stdout
     if "PASS: Meko tool discovery and datapack read." in output.splitlines():
         print("PASS: Meko MCP discovery and datapack read.")
+    if "PASS: prepared cases and required real LLM decisions verified before writes." in output.splitlines():
+        print("PASS: live LLM validation and pre-write checks.")
     if run.returncode:
         # Only known stage descriptions, no remote response bodies or error details.
         combined = output + "\n" + run.stderr
@@ -72,6 +82,7 @@ def main():
                   ("Live LLM not verified;", "Cold case LLM not verified"),
                   ("Cold check failed", "Not a clean cold case or retrieval failed"),
                   ("Meko memory write was not confirmed", "Memory write not confirmed"),
+                  ("Previous uncertain write not found", "Previous uncertain write not found; fresh datapack required"),
                   ("Meko readback failed", "Memory readback failed"),
                   ("Meko indexing did not expose", "Indexing timeout"),
                   ("Cross-agent exact reuse not verified", "Cross-agent exact reuse not verified"),
@@ -91,16 +102,19 @@ def main():
         print("PASS: real LLM call and validated evidence; no approved learning written.")
         return
     try:
-        rows = safe_report(output)
+        rows = safe_report(output, resume=mode=="resume")
     except (ValueError, KeyError, TypeError, OverflowError):
         raise SystemExit("Malformed or incomplete live report; no success claimed.")
-    print("PASS: two bounded LLM investigations, two approved synthetic learning writes, exact Meko cross-agent reuse.")
-    print("Measured pairs (ms and provider-reported tokens); excludes approval/indexing wait; not a production benchmark.")
+    if mode=="resume":
+        print("PASS: existing Finance learning reused by Technical; one fresh bounded LLM investigation, approved write and Logistics readback.")
+    else:
+        print("PASS: two bounded LLM investigations, two approved synthetic learning writes, exact Meko cross-agent reuse.")
+    print("Measured cases (ms and provider-reported tokens); null cold values indicate prior memory, excludes approval/indexing wait; not a production benchmark.")
     print(json.dumps(rows, indent=2, allow_nan=False))
     summary = os.getenv("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as file:
-            file.write("## Genuine live test: two synthetic paired cases\n\n")
+            file.write("## Genuine live test: two synthetic cross-agent cases\n\n")
             file.write("| Cold → warm | Receiving agent | Cold ms | Warm ms | Cold tokens | Warm tokens |\n|---|---|---:|---:|---:|---:|\n")
             for row in rows:
                 file.write(f"| {row['cold_case']} → {row['warm_case']} | {row['recipient']} | {row['cold_ms']} | {row['warm_ms']} | {row['cold_tokens']} | {row['warm_tokens']} |\n")

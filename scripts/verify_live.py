@@ -15,7 +15,7 @@ from buybuddy.memory import MekoMemory
 from buybuddy.store import Store
 from buybuddy.llm import investigate
 
-async def verify(write):
+async def verify(write,resume=False):
     required=("MEKO_API_KEY","MEKO_DATAPACK_ID","LLM_API_KEY","REVIEW_TOKEN")
     missing=[k for k in required if not os.getenv(k,"").strip()]
     if missing:raise SystemExit("Missing private .env variables: "+", ".join(missing))
@@ -38,16 +38,28 @@ async def verify(write):
         prepared=[]
         for a,b,recipient in (("BB-1001","BB-1002","technical"),("BB-7001","BB-7002","logistics")):
             cold=await engine.chat("synthetic case "+a,"finance")
+            if resume and a=="BB-1001":
+                # The previous write returned an unrecognized response. Never
+                # retry it blindly. Require exact current Finance memory reuse.
+                mem=cold.get("memory") or {}
+                if (cold.get("path")!="memory" or mem.get("source_agent")!="finance"
+                    or mem.get("reviewed_by")!="human" or cold["events"][0]["status"]!="match"):
+                    raise SystemExit("Previous uncertain write not found; use a fresh private test datapack.")
+                prepared.append((a,b,recipient,cold,sorted({e["agent"] for e in cold["events"]}),True))
+                continue
             if cold.get("path")!="first_time":raise SystemExit("Cold check failed for "+a+". Use a fresh test datapack with no previous BuyBuddy learning.")
             if cold["llm"]["status"]!="ok":raise SystemExit("Live LLM not verified; no new learning approved for "+a+"; LLM diagnostic: "+cold["llm"].get("diagnostic",cold["llm"]["status"]))
             agents=sorted({e["agent"] for e in cold["events"]})
             if a=="BB-7001" and agents!=["finance","logistics","technical"]:raise SystemExit("All three agent traces were not observed.")
-            prepared.append((a,b,recipient,cold,agents))
-        print("PASS: both cold cases and real LLM decisions verified before writes.")
-        for a,b,recipient,cold,agents in prepared:
-            approved=await engine.review(cold["ticket_id"],True,True,1)
-            if approved.get("status")!="approved":raise SystemExit("Meko memory write was not confirmed: "+approved.get("status","unknown"))
-            record=approved["memory"]["resolution_id"]
+            prepared.append((a,b,recipient,cold,agents,False))
+        print("PASS: prepared cases and required real LLM decisions verified before writes.")
+        for a,b,recipient,cold,agents,existing in prepared:
+            if existing:
+                record=cold["memory"]["resolution_id"]
+            else:
+                approved=await engine.review(cold["ticket_id"],True,True,1)
+                if approved.get("status")!="approved":raise SystemExit("Meko memory write was not confirmed: "+approved.get("status","unknown"))
+                record=approved["memory"]["resolution_id"]
             deadline=time.monotonic()+90
             while True:
                 search=await meko.search(CASES[b].issue,recipient,cold["ticket_id"]+"-readback-"+recipient)
@@ -60,13 +72,15 @@ async def verify(write):
                 or warm["events"][0]["agent"]!=recipient or warm["events"][0]["status"]!="match"
                 or warm["memory"]["resolution_id"]!=record or warm["memory"]["source_agent"]!="finance"):
                 raise SystemExit("Cross-agent exact reuse not verified.")
-            results.append({"cold_case":a,"warm_case":b,"agents":agents,"recipient":recipient,"learning_id":record,"provider_ref":warm["memory"].get("provider_ref"),"cold_ms":cold["metrics"]["elapsed_ms"],"warm_ms":warm["metrics"]["elapsed_ms"],"cold_tokens":cold["metrics"]["tokens"],"warm_tokens":warm["metrics"]["tokens"],"escalation_required":warm["human_required"]})
+            results.append({"cold_case":a,"warm_case":b,"agents":agents,"recipient":recipient,"learning_id":record,"provider_ref":warm["memory"].get("provider_ref"),"reused_existing":existing,"cold_ms":None if existing else cold["metrics"]["elapsed_ms"],"warm_ms":warm["metrics"]["elapsed_ms"],"cold_tokens":None if existing else cold["metrics"]["tokens"],"warm_tokens":warm["metrics"]["tokens"],"escalation_required":warm["human_required"]})
             print("PASS:",a,"->",b,"exact Meko learning reused by",recipient)
-        print(json.dumps({"mode":"live_meko","method":"two synthetic paired cases; excludes approval and indexing wait; not a production benchmark","results":results},indent=2))
+        print(json.dumps({"mode":"live_meko","method":"resumed first pair; only new cold timing measured" if resume else "two synthetic paired cases; excludes approval and indexing wait; not a production benchmark","results":results},indent=2))
 
 if __name__=="__main__":
     load_dotenv()
     parser=argparse.ArgumentParser()
     parser.add_argument("--confirm-private-datapack-write",action="store_true",help="Explicitly authorize two synthetic memory writes to your fresh private datapack.")
+    parser.add_argument("--resume-first-pair",action="store_true",help="Require previously approved Finance memory for first pair; never write it again.")
     args=parser.parse_args()
-    asyncio.run(verify(args.confirm_private_datapack_write))
+    if args.resume_first_pair and not args.confirm_private_datapack_write:parser.error("resume requires approved private write for remaining pair")
+    asyncio.run(verify(args.confirm_private_datapack_write,args.resume_first_pair))

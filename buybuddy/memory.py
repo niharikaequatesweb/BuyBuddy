@@ -156,7 +156,17 @@ class MekoMemory:
             result=await self.call(session,"memory_add",{
                 "text":MARKER+json.dumps(record,separators=(",",":")),
                 "agent_id":agent,"conversation_id":conversation_id})
+            # Documented MCP memory_add reply wraps ADD events under results.
+            # Confirm the exact submitted learning, not merely an arbitrary ID.
             ref=get_id(result,("memory_id","id"))
+            if isinstance(result,dict) and isinstance(result.get("results"),list):
+                rows=result["results"]
+                matches=[row for row in rows if isinstance(row,dict) and row.get("event")=="ADD"
+                         and row.get("memory")==MARKER+json.dumps(record,separators=(",",":"))
+                         and isinstance(row.get("id"),str) and row["id"]]
+                if len(matches)!=1:
+                    raise RuntimeError("Meko ADD result did not confirm the exact submitted learning.")
+                ref=matches[0]["id"]
             if not ref and not (isinstance(result,dict) and result.get("success") is True):
                 raise RuntimeError("Meko write outcome unconfirmed; inspect the portal before retrying.")
             return {"provider_ref":ref,"source":"meko"}
