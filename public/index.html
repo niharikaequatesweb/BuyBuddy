@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>BuyBuddy | Order Management</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/logistics.css">
 </head>
 <body>
   <header class="topbar">
@@ -51,8 +52,38 @@
       </div>
       <div id="orders" class="orders"><p class="muted">Loading orders…</p></div>
     </section>
+
+    <section class="panel logistics-panel" id="logistics">
+      <div class="section-heading">
+        <div><p class="eyebrow">SPECIALIST AGENT</p><h2>Logistics Operations</h2></div>
+        <button id="logisticsRefresh" class="button secondary" type="button">Refresh metrics</button>
+      </div>
+      <div id="logisticsKpis" class="logistics-kpis"><p class="muted">Loading logistics metrics…</p></div>
+      <div class="agent-layout">
+        <div class="agent-chat">
+          <h3>Ask the Logistics Agent</h3>
+          <p class="logistics-hint">Try: “status of order 1”, “pack order 1”, “ship order 1”, “delay alert for order 1”, or “show summary”. Actions update the demo database.</p>
+          <div id="agentMessages" class="agent-messages" aria-live="polite"></div>
+          <form id="agentForm" class="agent-compose">
+            <input id="agentInput" placeholder="Ask about an order…" autocomplete="off" required>
+            <button class="button" type="submit">Send</button>
+          </form>
+        </div>
+        <div class="tracking-box">
+          <h3>Track a shipment</h3>
+          <p class="logistics-hint">Enter the tracking number generated when a packed order is shipped.</p>
+          <form id="trackingForm" class="agent-compose">
+            <input id="trackingInput" placeholder="e.g. BB1A2B3C4D" required>
+            <button class="button" type="submit">Track</button>
+          </form>
+          <div id="trackingResult" class="tracking-result" role="status">Shipment details will appear here.</div>
+        </div>
+      </div>
+      <p class="logistics-hint">Demo mode: courier updates, notifications and refunds are simulated. No real carrier or payment service is contacted.</p>
+    </section>
     <footer>BuyBuddy demo · Shipping, alerts and refunds are simulated workflow actions.</footer>
   </main>
   <script src="/app.js"></script>
+  <script src="/logistics.js"></script>
 </body>
 </html>
