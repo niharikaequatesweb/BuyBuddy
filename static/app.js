@@ -19,3 +19,78 @@ $("reset").onclick=()=>{if(busy)return;if($("review").querySelector(".approve")&
 async function refresh(){try{const data=await api("/api/metrics"), box=$("metrics");box.replaceChildren();for(let path of ["first_time","memory"]){let a=data.summary[path],card=el("div",undefined,"metric");card.append(el("h4",pathNames[path]));let grid=el("div",undefined,"values");for(const [label,value] of [["Runs",a.count],["Median latency",a.median_ms===null?"—":a.median_ms.toFixed(0)+" ms"],["Median measured tokens",a.median_tokens===null?"—":a.median_tokens]]){let n=el("div");n.append(el("b",String(value)),el("small",label));grid.append(n)}card.append(grid,el("small","Token-measured runs: "+a.measured_token_runs,"muted"));box.append(card)}}catch(e){toast(e.message)}}
 $("refresh").onclick=refresh;$("check").onclick=async()=>{const btn=$("check");btn.disabled=true;try{const r=await api("/api/check","POST");toast(r.message)}catch(e){toast(e.message)}finally{btn.disabled=false}};
 (async()=>{try{config=await api("/api/config");$("mode").textContent=config.memory_mode==="meko"?"Meko live configuration":"Local demo · no Meko";await refresh()}catch(e){$("mode").textContent="Server unavailable";toast(e.message)}})();
+
+
+/* Workspace switching never sends private money records to the shared support API. */
+const moneyState={items:[],pending:null,startingAssets:900000,startingEmergency:400000};
+const rupees=value=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:0}).format(value);
+const monthKey=new Date().toLocaleString("en-IN",{month:"long",year:"numeric"});
+function selectWorkspace(name){
+ const money=name==="money";
+ $("money-workspace").hidden=!money;$("support-workspace").hidden=money;
+ $("support-tab").classList.toggle("active",!money);$("money-tab").classList.toggle("active",money);
+ $("support-tab").setAttribute("aria-selected",String(!money));$("money-tab").setAttribute("aria-selected",String(money));
+}
+$("support-tab").addEventListener("click",()=>selectWorkspace("support"));
+$("money-tab").addEventListener("click",()=>selectWorkspace("money"));
+$("query").addEventListener("keydown",event=>{if(event.key==="Enter"&&!event.shiftKey&&!event.isComposing){event.preventDefault();$("chat-form").requestSubmit()}});
+function inferMoney(message){
+ const t=message.trim().toLowerCase().replace(/,/g,"");
+ const amountText=t.match(/(?:₹|rs\.?\s*)?\b(\d+(?:\.\d{1,2})?)\b/);
+ if(!amountText)return null;
+ const amount=Number(amountText[1]);if(!Number.isFinite(amount)||amount<=0||amount>100000000)return null;
+ let type="expense";
+ if(/withdraw|nikala|nikaala/.test(t)&&/emergency|fund|buffer/.test(t))type="emergency_withdrawal";
+ else if(/emergency|buffer/.test(t)&&/added|add|depos|save|put|jama/.test(t))type="emergency_deposit";
+ else if(/sip|invest|mutual|stocks|index fund/.test(t))type="investment";
+ else if(/salary|income|received|earned|credited|bonus/.test(t))type="income";
+ let category="Other";
+ for(const [pattern,label] of [
+ [/lunch|breakfast|dinner|food|restaurant|coffee|chai|snack/,"Food & drinks"],
+ [/rent|house rent/,"Housing"],[/uber|ola|cab|metro|fuel|petrol|travel/,"Transport"],
+ [/shopping|clothes|dress/,"Shopping"],[/bill|electricity|wifi|internet|phone/,"Bills"],
+ [/insurance|premium/,"Insurance"],[/subscription|netflix|spotify/,"Subscriptions"],
+ [/house|home/,"House goal"],[/emergency|buffer/,"Emergency fund"],[/salary|bonus/,"Salary"],
+ [/sip|invest|mutual/,"Investment"]]){if(pattern.test(t)){category=label;break}}
+ return {type,amount,category,note:message.trim()};
+}
+function startMoneyReview(text){
+ const parsed=inferMoney(text);
+ if(!parsed){$("money-feedback").textContent="I couldn't identify a positive amount. Try “spent 450 on lunch” and review the result.";return}
+ moneyState.pending=parsed;$("money-type").value=parsed.type;$("money-amount").value=parsed.amount;
+ $("money-category").value=parsed.category;$("money-review").hidden=false;
+ $("money-feedback").textContent="I interpreted your activity below. Correct any field before confirming.";
+}
+$("money-form").addEventListener("submit",event=>{event.preventDefault();const text=$("money-query").value.trim();if(text)startMoneyReview(text)});
+document.querySelectorAll("[data-money-example]").forEach(b=>b.addEventListener("click",()=>{$("money-query").value=b.dataset.moneyExample;startMoneyReview(b.dataset.moneyExample);$("money-review").scrollIntoView({behavior:"smooth",block:"nearest"})}));
+$("money-cancel").addEventListener("click",()=>{moneyState.pending=null;$("money-review").hidden=true;$("money-feedback").textContent="Activity discarded. Nothing was recorded."});
+$("money-confirm").addEventListener("click",()=>{
+ if(!moneyState.pending)return;const amount=Number($("money-amount").value),category=$("money-category").value.trim();
+ if(!Number.isFinite(amount)||amount<=0||amount>100000000||!category){$("money-feedback").textContent="Enter a valid amount and category before confirming.";return}
+ const item={...moneyState.pending,type:$("money-type").value,amount,category,date:new Date()};
+ moneyState.items.unshift(item);moneyState.pending=null;$("money-review").hidden=true;$("money-query").value="";
+ $("money-feedback").textContent="Added to this browser-session preview. No financial data was sent to the server.";renderMoney();
+});
+$("money-clear").addEventListener("click",()=>{if(!moneyState.items.length)return;if(!confirm("Clear the activities in this browser session?"))return;moneyState.items=[];moneyState.pending=null;$("money-review").hidden=true;renderMoney();$("money-feedback").textContent="Demo activities cleared."});
+function renderMoney(){
+ const items=moneyState.items;
+ const sum=type=>items.filter(i=>i.type===type).reduce((n,i)=>n+i.amount,0);
+ const investments=sum("investment"),expense=sum("expense"),income=sum("income"),emergency=sum("emergency_deposit")-sum("emergency_withdrawal");
+ const assets=moneyState.startingAssets+investments+emergency;const emergencyBalance=moneyState.startingEmergency+emergency;
+ $("money-assets").textContent=rupees(assets);$("money-spend").textContent=rupees(expense);$("money-invest").textContent=rupees(investments);
+ $("money-emergency").textContent=rupees(emergencyBalance);
+ const percent=Math.max(0,Math.min(100,assets/10000000*100));$("goal-progress").style.width=percent+"%";
+ $("goal-progress-label").textContent=percent.toFixed(1)+"%";$("goal-remaining").textContent=rupees(Math.max(0,10000000-assets))+" remaining before future returns";
+ const list=$("money-entries");list.replaceChildren();
+ if(!items.length)list.append(el("p","Nothing logged yet. Try an example above.","muted"));
+ items.slice(0,15).forEach(i=>{const row=el("div",undefined,"money-entry"),info=el("div"),value=el("strong",(i.type==="expense"?"−":i.type==="emergency_withdrawal"?"−":"+")+rupees(i.amount),i.type);
+ info.append(el("b",i.category),el("small",i.type.replaceAll("_"," ")+" · "+i.note));row.append(info,value);list.append(row)});
+ const breakdown=$("money-breakdown");breakdown.replaceChildren();
+ const categories={};items.filter(i=>i.type==="expense").forEach(i=>categories[i.category]=(categories[i.category]||0)+i.amount);
+ if(!expense)breakdown.append(el("p","Confirmed expenses appear here.","muted"));
+ else Object.entries(categories).sort((a,b)=>b[1]-a[1]).forEach(([name,value])=>{
+ const row=el("div",undefined,"breakdown-row"),head=el("div"),track=el("div",undefined,"breakdown-track"),fill=el("div",undefined,"breakdown-fill");
+ head.append(el("span",name),el("b",rupees(value)));fill.style.width=value/expense*100+"%";track.append(fill);row.append(head,track);breakdown.append(row)
+ });
+}
+renderMoney();
