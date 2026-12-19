@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: buybuddy
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: buybuddy-db
+          property: connectionString
+      - key: DATABASE_SSL
+        value: "false"
+
+databases:
+  - name: buybuddy-db
+    plan: free
+    databaseName: buybuddy
+    user: buybuddy
