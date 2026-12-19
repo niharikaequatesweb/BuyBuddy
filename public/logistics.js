@@ -61,3 +61,5 @@ trackingForm.addEventListener("submit", async event => {
 });
 addAgentMessage("Hi! I'm the BuyBuddy Logistics Agent. Ask me to check an order, pack it, dispatch it, flag a delay, or explain the return policy. Try “help” to see all commands.");
 loadLogisticsSummary();
+
+document.getElementById("logisticsRefresh").addEventListener("click", loadLogisticsSummary);
