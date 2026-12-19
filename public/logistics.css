@@ -1,0 +1,18 @@
+/* Logistics Agent extension — preserves the existing BuyBuddy visual system. */
+.logistics-panel{border:1px solid #eadbd3;background:linear-gradient(135deg,#fff 0%,#fffaf7 100%)}
+.logistics-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 20px}
+.logistics-kpi{padding:14px;border:1px solid #eee5e0;border-radius:12px;background:#fff}
+.logistics-kpi span{display:block;color:#82746e;font-size:11px;margin-bottom:7px}
+.logistics-kpi strong{font-size:23px;color:#3d0e00}
+.agent-layout{display:grid;grid-template-columns:1.15fr .85fr;gap:16px}
+.agent-chat,.tracking-box{border:1px solid #eee5e0;border-radius:13px;padding:16px;background:#fff}
+.agent-chat h3,.tracking-box h3{font-size:15px;color:#3d0e00;margin:0 0 8px}
+.agent-messages{height:210px;overflow:auto;display:flex;flex-direction:column;gap:9px;padding:10px 0}
+.agent-message{max-width:94%;padding:10px 12px;border-radius:11px;background:#f5efeb;color:#4c342b;font-size:12px;line-height:1.5;white-space:pre-wrap}
+.agent-message.user{align-self:flex-end;background:#3d0e00;color:#fff}
+.agent-compose{display:flex;gap:8px}
+.agent-compose input{min-width:0;flex:1}
+.agent-compose .button{white-space:nowrap}
+.tracking-result{font-size:12px;line-height:1.7;color:#5e4941;margin-top:12px}
+.logistics-hint{font-size:11px;color:#82746e;line-height:1.5;margin:10px 0 0}
+@media(max-width:760px){.logistics-kpis{grid-template-columns:repeat(2,1fr)}.agent-layout{grid-template-columns:1fr}}
