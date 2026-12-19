@@ -27,34 +27,61 @@ def create_app(store_path=None,memory=None):
     class ChatInput(BaseModel):
         message: str=Field(min_length=1,max_length=500)
         category: Literal["finance","technical","logistics"]|None=None
+        active_case: str|None=Field(default=None,max_length=7)
+        customer_view: bool=False
     class ReviewInput(BaseModel):
         approve: bool
         verified: bool=False
+        next_step: int|None=None
+        review_note: str|None=Field(default=None,max_length=240)
+    def requires_token():
+        return provider.mode=="meko" or bool(os.getenv("REVIEW_TOKEN","")) or bool(os.getenv("LLM_API_KEY","").strip())
+    def authorized(token):
+        secret=os.getenv("REVIEW_TOKEN","")
+        return bool(secret and token and hmac.compare_digest(secret,token))
+    def protect(token):
+        if requires_token() and not authorized(token):
+            raise HTTPException(403,"Employee reviewer token is required.")
     @app.get("/")
     def index():return FileResponse(ROOT/"static/index.html")
     @app.get("/api/config")
     def config():
         return {"memory_mode":provider.mode,"llm_configured":bool(os.getenv("LLM_API_KEY")),
-                "review_token_required":provider.mode=="meko","synthetic_only":True}
+                "review_token_required":requires_token(),"synthetic_only":True}
     @app.post("/api/check")
-    async def check(): return await provider.check()
+    async def check(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        return await provider.check()
     @app.get("/api/cases")
     def cases():
         return [{"id":c.id,"issue":c.issue,"agent":c.agent} for c in CASES.values()]
     @app.post("/api/chat")
-    async def chat(payload:ChatInput):
-        return await engine.chat(payload.message,payload.category)
+    async def chat(payload:ChatInput,x_review_token:str|None=Header(default=None)):
+        if provider.mode=="meko" or os.getenv("LLM_API_KEY","").strip(): protect(x_review_token)
+        result=await engine.chat(payload.message,payload.category,payload.active_case)
+        if payload.customer_view or (requires_token() and not authorized(x_review_token)):
+            return {k:v for k,v in result.items() if k in {"kind","ticket_id","case_id","path","reply","human_required","followup","synthetic"}}
+        return result
     @app.post("/api/review/{ticket_id}")
     async def review(ticket_id:str,payload:ReviewInput,x_review_token:str|None=Header(default=None)):
-        token=os.getenv("REVIEW_TOKEN","")
-        if provider.mode=="meko" and (not token or not x_review_token or not hmac.compare_digest(token,x_review_token)):
-            raise HTTPException(403,"Live-mode reviewer token is required.")
-        return await engine.review(ticket_id,payload.approve,payload.verified)
+        protect(x_review_token)
+        return await engine.review(ticket_id,payload.approve,payload.verified,payload.next_step,payload.review_note)
     @app.get("/api/investigations")
-    def investigations():
+    def investigations(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
         return [row for row in store.investigations() if row["metrics"]["memory_mode"]==provider.mode]
     @app.get("/api/metrics")
-    def metrics():return engine.metrics()
+    def metrics(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        return engine.metrics()
+    @app.get("/api/memory")
+    def memory_records(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        records=store.learning_audit(provider.mode)
+        if provider.mode=="local":
+            known={r["resolution_id"] for r in records}
+            records += [r for r in store.local_memories() if r["resolution_id"] not in known]
+        return {"mode":provider.mode,"records":records,"scope":"Confirmed application writes; not a full provider inventory."}
     return app
 app=create_app()
 

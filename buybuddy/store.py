@@ -47,3 +47,14 @@ class Store:
         with self.connect() as db:
             rows=db.execute("SELECT i.payload,t.review_state FROM investigations i LEFT JOIN tickets t ON i.id=t.id ORDER BY i.rowid DESC LIMIT 100").fetchall()
         return [{**json.loads(payload),"review_state":state} for payload,state in rows]
+
+    def record_learning(self, record, result, mode):
+        with self.connect() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS learning_audit (id TEXT PRIMARY KEY, mode TEXT NOT NULL, record TEXT NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO learning_audit VALUES (?,?,?)",(record["resolution_id"],mode,json.dumps({**record,**result})))
+
+    def learning_audit(self, mode):
+        with self.connect() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS learning_audit (id TEXT PRIMARY KEY, mode TEXT NOT NULL, record TEXT NOT NULL)")
+            rows=db.execute("SELECT record FROM learning_audit WHERE mode=? ORDER BY rowid DESC LIMIT 100",(mode,)).fetchall()
+            return [json.loads(r[0]) for r in rows]

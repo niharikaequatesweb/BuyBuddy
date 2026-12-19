@@ -118,3 +118,46 @@ def is_applicable(record: dict, case: Case) -> bool:
         and record.get("source_agent") in {"finance","technical","logistics"}
     )
 
+
+# Human reviewers and the model can select only evidence-grounded, read-only
+# next steps. The safety-critical case response is never replaced.
+NEXT_STEPS = {
+    "payment_order_mismatch": ("Check the captured payment and order against the same checkout reference.", "Request a synthetic order-reconciliation status check; do not pay again."),
+    "existing_order": ("Review the confirmed order status.", "Keep the existing order reference; no second order is needed."),
+    "duplicate_charge": ("Ask a human specialist to compare the two captured records.", "Request a human refund-eligibility review; no refund is promised."),
+    "refund_pending": ("Check the settlement status before reporting credit.", "Wait for verified settlement; do not submit another refund request."),
+    "failed_payment": ("Verify account payment status before retrying.", "Check that there is no captured charge or order before another checkout attempt."),
+    "payment_dispute": ("Request a human authorization review.", "Ask a human specialist to determine dispute and refund eligibility without collecting credentials."),
+    "delivery_delay": ("Request a synthetic carrier investigation.", "Check the current shipment status without claiming delivery or loss."),
+}
+
+def guidance(case, choice=0):
+    options = NEXT_STEPS[case.issue]
+    return options[choice] if type(choice) is int and 0 <= choice < len(options) else options[0]
+
+def infer_case(message, active_case=None):
+    """Select explicitly fictional fixtures; never infer a real customer record."""
+    import re
+    text = message.lower()
+    ids = re.findall(r"\bBB-\d{4}\b", message.upper())
+    if ids:
+        return CASES.get(ids[0]), False
+    patterns = [
+        ("payment_dispute", r"unauthori[sz]ed|unrecogni[sz]ed|dispute|fraud|don.t recogni[sz]e"),
+        ("duplicate_charge", r"twice|duplicate|double charg|two charges"),
+        ("refund_pending", r"refund|money back|credited back"),
+        ("failed_payment", r"payment.*fail|fail.*payment|declined|payment.*unsuccessful"),
+        ("payment_order_mismatch", r"no order|missing order|order.*not.*confirm|paid.*not|payment.*deduct|checkout.*no|debited.*not"),
+        ("delivery_delay", r"parcel|shipment|delivery|package|courier"),
+        ("existing_order", r"existing order|confirmed order|order status"),
+    ]
+    if active_case in CASES and re.search(r"\b(why|when|what next|how long|status|again|update|should i|what now)\b",text):
+        return CASES[active_case], True
+    for issue, pattern in patterns:
+        if re.search(pattern,text):
+            if active_case in CASES and CASES[active_case].issue==issue:
+                return CASES[active_case], True
+            return next(c for c in CASES.values() if c.issue==issue), False
+    if active_case in CASES:
+        return CASES[active_case], True
+    return None, False

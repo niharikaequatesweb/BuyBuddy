@@ -83,6 +83,47 @@ class AppTests(unittest.TestCase):
         self.assertEqual(rows[0]["review_state"],"pending")
         self.assertEqual(rows[-1]["review_state"],"approved")
 
+    def test_natural_language_context_and_human_learning(self):
+        cold=self.chat("My bank charged me twice")
+        self.assertEqual(cold["case_id"],"BB-2001")
+        self.assertGreater(cold["events"][0]["policy_hits"],0)
+        self.assertIn("local policy: Finance",cold["events"][0]["policy_refs"])
+        follow=self.client.post("/api/chat",json={"message":"What next?","active_case":"BB-2001","customer_view":True}).json()
+        self.assertTrue(follow["followup"])
+        self.assertNotIn("events",follow)
+        self.assertNotIn("memory",follow)
+        self.assertNotIn("metrics",follow)
+        self.assertFalse(self.approve(cold,False)["ok"])
+        note="Confirm both captured records before manual review."
+        r=self.client.post("/api/review/"+cold["ticket_id"],json={"approve":True,"verified":True,"next_step":1,"review_note":note}).json()
+        self.assertEqual(r["status"],"approved")
+        warm=self.chat("Double charge BB-2002")
+        self.assertEqual(warm["memory"]["review_note"],note)
+        self.assertIn("human refund-eligibility review",warm["reply"])
+        self.assertTrue(warm["human_required"])
+        self.assertEqual(self.client.get("/api/memory").json()["records"][0]["review_note"],note)
+
+    def test_backend_verification_and_employee_access(self):
+        case=self.chat("Payment BB-1001")
+        self.assertFalse(self.approve(case,False)["ok"])
+        with patch.dict(os.environ,{"REVIEW_TOKEN":"test-review-token"}):
+            for path in ("/api/investigations","/api/metrics","/api/memory"):
+                self.assertEqual(self.client.get(path).status_code,403)
+                self.assertEqual(self.client.get(path,headers={"X-Review-Token":"test-review-token"}).status_code,200)
+            self.assertEqual(self.client.post("/api/review/"+case["ticket_id"],json={"approve":True,"verified":True}).status_code,403)
+            public=self.client.post("/api/chat",json={"message":"Refund status BB-4001"}).json()
+            self.assertNotIn("evidence",public)
+            self.assertEqual(self.client.post("/api/check").status_code,403)
+        self.assertFalse(self.client.post("/api/review/"+case["ticket_id"],json={"approve":True,"verified":True,"next_step":9}).json()["ok"])
+        self.assertFalse(self.client.post("/api/review/"+case["ticket_id"],json={"approve":True,"verified":True,"review_note":"secret 123456"}).json()["ok"])
+
+    def test_model_choice_changes_safe_guidance(self):
+        from unittest.mock import AsyncMock
+        with patch("buybuddy.engine.investigate",new=AsyncMock(return_value={"used":True,"status":"ok","tokens":42,"summary":"safe","choice":1})):
+            case=self.chat("My refund is pending")
+        self.assertIn("Wait for verified settlement",case["reply"])
+        self.assertEqual(case["metrics"]["tokens"],42)
+
     def test_malformed_and_stale_records(self):
         good=learning_for(CASES["BB-1001"],"finance","t1")
         self.assertTrue(is_applicable(good,CASES["BB-1002"]))

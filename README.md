@@ -188,3 +188,20 @@ The finance fixtures include payment/order mismatch (BB-1001/1002), duplicate ch
 **Demo sequence:** submit BB-1001 in Customer; switch to Finance copilot, inspect Finance and Technical evidence, confirm the synthetic review checkbox, and approve the reusable guidance. Switch to Customer, submit BB-1002, then return to the copilot and verify the originally Finance-authored learning is reused by Technical. Try BB-2001 or BB-6001 to see a human escalation; approving guidance does not issue a refund. Try BB-4001 and BB-4002 for refund-memory reuse. The investigation inbox is read-only and persisted to the existing SQLite state database, separated by provider mode. It exposes synthetic evidence only. The existing review endpoint still requires its configured token in Meko mode.
 
 Metrics use actual server timings and observed model token counts, with skipped calls counted as zero and missing usage unavailable. Local mode is not evidence of live Meko performance. Run the existing CI browser workflow or `python scripts/browser_smoke.py` against fresh local state; it exercises both views, persistence, approval, rejection, warm memory, guardrails and mobile overflow.
+
+## Final submission upgrade
+
+The prototype supports known synthetic issue routing without a case ID, contextual
+follow-ups, customer-safe response fields, model selection of evidence references
+and bounded safe next steps, reviewer-selected guidance with an optional generalized
+human observation, backend verification on every approval, an employee token gate
+for all internal APIs when configured, memory write audit, and measured performance
+charts. The public no-key local mode remains a fictional demo. Real Meko or LLM
+calls require the reviewer token; unlock Finance copilot before testing either.
+
+See [the final hackathon demo script](docs/final-demo.md) for the three-minute
+walkthrough, isolated paired benchmark, private Meko verification and safe local
+state archive. No credentials or benchmark claims are committed. The model can
+choose safe, evidence-referenced guidance but cannot mutate payment or order state.
+Memory reuse applies reviewer-selected guidance and validates current case conditions.
+Human observations are displayed as non-executable context, not model instructions.

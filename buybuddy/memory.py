@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from urllib.parse import urlparse
+from pathlib import Path
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -17,6 +18,7 @@ class SearchResult:
     source: str = "local"
     status: str = "ok"
     policy_hits: int = 0
+    policy_refs: list = field(default_factory=list)
     conversation_id: str | None = None
     error: str | None = None
 
@@ -93,7 +95,10 @@ class LocalMemory:
     mode="local"
     def __init__(self,store): self.store=store
     async def search(self, issue, agent, session_id):
-        return SearchResult(records=[r for r in self.store.local_memories() if r["issue"]==issue],source=self.mode,policy_hits=3)
+        policy_file=Path(__file__).resolve().parent.parent/"data/knowledge-base/support-policies.md"
+        sections=policy_file.read_text(encoding="utf-8").split("\n## ") if policy_file.exists() else []
+        refs=[part.splitlines()[0] for part in sections[1:] if part.splitlines()[0].lower() in (agent,"general")]
+        return SearchResult(records=[r for r in self.store.local_memories() if r["issue"]==issue],source=self.mode,policy_hits=len(refs),policy_refs=["local policy: "+r for r in refs])
     async def add(self,record,agent,conversation_id):
         self.store.save_local(record)
         return {"provider_ref":record["resolution_id"],"source":"local"}
@@ -139,6 +144,7 @@ class MekoMemory:
                 knowledge_hits=get_hits(knowledge)
                 result.records=extract_records(memory_hits)+extract_records(knowledge_hits)
                 result.policy_hits=len(knowledge_hits)
+                result.policy_refs=[get_id(h,("document_id","id")) for h in knowledge_hits if isinstance(h,dict) and get_id(h,("document_id","id"))]
         except Exception as exc:
             result.status="error"
             # Avoid returning server errors or authorization headers to browser clients.
@@ -170,3 +176,4 @@ class MekoMemory:
                 return {"ok":True,"mode":"meko","message":"Meko MCP tools and datapack search verified. Live write requires reviewer approval."}
         except Exception:
             return {"ok":False,"mode":"meko","message":"Could not verify the Meko datapack. Check .env, access and console."}
+
