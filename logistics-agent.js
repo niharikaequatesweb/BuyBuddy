@@ -79,6 +79,41 @@ function registerLogisticsRoutes(app, pool) {
       return res.json({ intent: "ship", order, reply: `Order #${orderId} has been dispatched using the simulated BuyBuddy carrier. Tracking number: ${tracking}.` });
     }
 
+    if (/return/.test(lower) && !/return polic|seven.?day/.test(lower)) {
+      const r = await pool.query(
+        `UPDATE orders SET status='RETURN_REQUESTED', return_requested_at=NOW(),
+         return_tag='BB-RETURN-' || id::text, return_reason='Customer requested a return through Logistics Agent'
+         WHERE id=$1 AND status='DELIVERED'
+           AND delivered_at >= NOW() - INTERVAL '7 days' RETURNING *`,
+        [orderId]
+      );
+      if (!r.rowCount) return res.status(409).json({ error: "A return can only be requested for a DELIVERED order within seven days of delivery." });
+      order = r.rows[0];
+      return res.json({ intent: "return", order, reply: `Return request created for order #${orderId}. Tag: ${order.return_tag}. The item is now awaiting inspection.` });
+    }
+
+    if (/inspect|inspection/.test(lower)) {
+      const decision = /reject|decline|not approved/.test(lower) ? "REJECTED" : "APPROVED";
+      const nextStatus = decision === "APPROVED" ? "RETURN_APPROVED" : "RETURN_REJECTED";
+      const r = await pool.query(
+        "UPDATE orders SET inspection_status=$2, status=$3 WHERE id=$1 AND status='RETURN_REQUESTED' RETURNING *",
+        [orderId, decision, nextStatus]
+      );
+      if (!r.rowCount) return res.status(409).json({ error: "Only RETURN_REQUESTED orders can be inspected." });
+      order = r.rows[0];
+      return res.json({ intent: "inspection", order, reply: `Inspection for order #${orderId} recorded as ${decision}.` });
+    }
+
+    if (/refund/.test(lower)) {
+      const r = await pool.query(
+        "UPDATE orders SET refund_status='REFUNDED', refund_amount=total, status='REFUNDED' WHERE id=$1 AND status='RETURN_APPROVED' AND inspection_status='APPROVED' RETURNING *",
+        [orderId]
+      );
+      if (!r.rowCount) return res.status(409).json({ error: "Refund requires an APPROVED return inspection." });
+      order = r.rows[0];
+      return res.json({ intent: "refund", order, reply: `Demo refund of ₹${Number(order.refund_amount).toFixed(2)} recorded for order #${orderId}. No payment provider was contacted.` });
+    }
+
     if (/delay|late|delayed/.test(lower)) {
       if (!["PACKED", "SHIPPED"].includes(order.status)) return res.status(409).json({ error: "Delay alerts are available only for PACKED or SHIPPED orders." });
       const r = await pool.query("UPDATE orders SET delay_alert=$2 WHERE id=$1 RETURNING *", [orderId, "Delivery delay flagged by BuyBuddy Logistics Agent. Customer notification is ready for review."]);
