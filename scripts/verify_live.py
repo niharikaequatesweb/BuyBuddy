@@ -26,7 +26,7 @@ async def verify(write):
     print("PASS: Meko tool discovery and datapack read.")
     if not write:
         llm=await investigate(CASES["BB-1001"])
-        if llm.get("status")!="ok":raise SystemExit("LLM failed or invalid response: "+llm["status"])
+        if llm.get("status")!="ok":raise SystemExit("LLM failed or invalid response: "+llm.get("diagnostic",llm["status"]))
         print("PASS: real LLM call, validated action and evidence; reported tokens:",llm["tokens"])
         print("No approved memory was written. To test writes use --confirm-private-datapack-write.")
         return
@@ -36,7 +36,7 @@ async def verify(write):
         for a,b,recipient in (("BB-1001","BB-1002","technical"),("BB-7001","BB-7002","logistics")):
             cold=await engine.chat("synthetic case "+a,"finance")
             if cold.get("path")!="first_time":raise SystemExit("Cold check failed for "+a+". Use a fresh test datapack with no previous BuyBuddy learning.")
-            if cold["llm"]["status"]!="ok":raise SystemExit("Live LLM not verified; no new learning approved for "+a)
+            if cold["llm"]["status"]!="ok":raise SystemExit("Live LLM not verified; no new learning approved for "+a+"; LLM diagnostic: "+cold["llm"].get("diagnostic",cold["llm"]["status"]))
             agents=sorted({e["agent"] for e in cold["events"]})
             if a=="BB-7001" and agents!=["finance","logistics","technical"]:raise SystemExit("All three agent traces were not observed.")
             approved=await engine.review(cold["ticket_id"],True,True,1)

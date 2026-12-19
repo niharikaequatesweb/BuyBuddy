@@ -80,6 +80,10 @@ def main():
             if marker in combined:
                 print("FAIL:", label)
                 break
+        for code in ("bad_request","unauthorized","forbidden","not_found","rate_limit","provider_http_error","timeout","network_error","unexpected_response","invalid_output","not_configured","error"):
+            if any(line.endswith("LLM failed or invalid response: "+code) or line.endswith("LLM diagnostic: "+code) for line in combined.splitlines()):
+                print("LLM diagnostic:", code)
+                break
         raise SystemExit("Live verification did not pass. Inspect private portal before retrying; a partial write may exist.")
     if mode == "connectivity":
         if not any(line.startswith("PASS: real LLM call, validated action and evidence;") for line in output.splitlines()):

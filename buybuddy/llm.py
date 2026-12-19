@@ -10,10 +10,17 @@ async def investigate(case):
         return {"used":False,"status":"not_configured","tokens":None,"summary":None,"choice":0}
     base=os.getenv("LLM_BASE_URL","https://api.openai.com/v1").rstrip("/")
     model=os.getenv("LLM_MODEL","gpt-4.1-mini")
+    # Official OpenAI-compatible endpoints support JSON object mode. Preserve
+    # compatibility with other configured providers by leaving it optional there.
+    options={}
+    if base in {"https://api.groq.com/openai/v1","https://api.openai.com/v1"}:
+        options["response_format"]={"type":"json_object"}
+    if base=="https://api.groq.com/openai/v1" and model in {"openai/gpt-oss-20b","openai/gpt-oss-120b"}:
+        options["reasoning_effort"]="low"
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             result=await client.post(base+"/chat/completions",headers={"Authorization":f"Bearer {key}"},json={
-                "model":model,"messages":[
+                "model":model,**options,"messages":[
                     {"role":"system","content":"Select the most relevant safe next step from the supplied list for this synthetic support case. Return JSON only: {\"choice\": integer index, \"evidence\": [zero-based evidence indexes]}. Never invent facts or propose actions outside the list."},
                     {"role":"user","content":json.dumps({"issue":case.issue,"evidence":case.evidence,"allowed_next_steps":NEXT_STEPS[case.issue]})}]})
             result.raise_for_status()
@@ -30,5 +37,14 @@ async def investigate(case):
                 return {**measured,"status":"ok","choice":choice,"summary":guidance(case,choice),"evidence_refs":[case.evidence[i] for i in sorted(set(refs))]}
             except (ValueError,TypeError,KeyError,IndexError):
                 return {**measured,"status":"invalid_output","choice":0,"summary":None}
+    except httpx.HTTPStatusError as exc:
+        # A status code is safe to publish; never emit response bodies or headers.
+        code=exc.response.status_code
+        diagnostic={400:"bad_request",401:"unauthorized",403:"forbidden",404:"not_found",429:"rate_limit"}.get(code,"provider_http_error")
+    except httpx.TimeoutException:
+        diagnostic="timeout"
+    except httpx.RequestError:
+        diagnostic="network_error"
     except Exception:
-        return {"used":True,"status":"error","tokens":None,"summary":None,"model":model,"choice":0}
+        diagnostic="unexpected_response"
+    return {"used":True,"status":"error","tokens":None,"summary":None,"model":model,"choice":0,"diagnostic":diagnostic}

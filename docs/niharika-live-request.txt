@@ -1,2 +1,2 @@
-full
-Initial approved synthetic three-agent verification request.
+connectivity
+Run a no-approved-learning-write diagnostic after LLM validation failed. Check the dedicated datapack before any further full run.
