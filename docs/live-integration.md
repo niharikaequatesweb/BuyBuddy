@@ -64,3 +64,41 @@ Separate teammates' Meko accounts require explicit shared-knowledge promotion by
 an authorized owner/maintainer, then verification with each account's own key.
 One user's agent IDs are not proof of separate-account teammate integration.
 No real payment processing, real-time retailer data or production authentication.
+
+## Protected GitHub Actions test (feature_niharika only)
+
+In repository Settings > Environments > niharika-private, require the repository
+owner as reviewer, restrict the deployment branch to the exact feature_niharika
+branch, and disallow administrator bypass. Leave prevent self-review unchecked
+if the owner triggers and approves the test. Do not use repository-level secrets
+for this shared repository. Store MEKO_API_KEY, MEKO_DATAPACK_ID, LLM_API_KEY and
+REVIEW_TOKEN as environment secrets. Set LLM_BASE_URL and LLM_MODEL as environment
+variables if overriding the default Groq endpoint/model. The workflow fixes the
+Meko HTTPS endpoint and live mode and accepts only official Groq/OpenAI LLM URLs.
+
+The first branch-only run is triggered by docs/niharika-live-request.txt; GitHub
+requires a workflow on the default branch for the manual dispatch button, so
+we use a deliberate change to this file instead. For a future run edit its second
+line (a non-secret request description), keep the first line either
+'connectivity' (no approved memory write) or 'full' (two approved synthetic
+learning writes on a fresh dedicated private datapack). Commit ONLY to
+feature_niharika. The environment review is the explicit human consent for
+the test's live operations; inspect the exact commit before approval. No PR or
+normal code push alone invokes the live job.
+
+In Actions, open "Niharika - protected live integration", select the matching
+commit, choose Review deployments > niharika-private > Approve and deploy.
+Approve only a trusted commit and only after confirming the datapack is dedicated
+to synthetic testing. If there is no approval prompt, cancel the job and check
+environment protection before running again. The full test fails if either case
+is already warm, any real LLM response is invalid, a write is unconfirmed, or
+the recipient's first search does not reuse the exact Finance-authored record.
+No payment action is performed. A failed or partial run may already have written
+a learning; check Meko before retrying, do not erase data automatically.
+
+Public workflow logs and summaries contain only stage outcomes and allowlisted
+case codes, agent roles, timings, token counts, and escalation status; raw
+provider errors, datapack identifiers and learning identifiers are not published.
+The run reports two paired measurements, not a statistically representative
+benchmark. The agent IDs are three logical roles under one account, not separate
+teammate credentials. The public Render demo remains unchanged.

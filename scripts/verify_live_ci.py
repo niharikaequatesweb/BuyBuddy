@@ -1,0 +1,107 @@
+"""Run the private verifier without exposing provider payloads in public CI logs."""
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+PAIRS = (("BB-1001", "BB-1002", "technical", ["finance", "technical"]),
+         ("BB-7001", "BB-7002", "logistics", ["finance", "logistics", "technical"]))
+REQUIRED = ("MEKO_API_KEY", "MEKO_DATAPACK_ID", "LLM_API_KEY", "REVIEW_TOKEN")
+ALLOWED_LLM = {"https://api.groq.com/openai/v1", "https://api.openai.com/v1"}
+
+
+def number(value, integer=False):
+    if integer and value is None:
+        return None  # Provider did not report usage; do not invent it.
+    if type(value) not in ((int,) if integer else (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError("invalid measurement")
+    return value
+
+
+def safe_report(output):
+    # Never print the original provider output, IDs, free text, or tracebacks.
+    start = output.find('{\n  "mode": "live_meko"')
+    if start < 0:
+        raise ValueError("missing report")
+    report, _ = json.JSONDecoder().raw_decode(output[start:])
+    rows = report["results"]
+    if len(rows) != len(PAIRS):
+        raise ValueError("missing pair")
+    safe = []
+    for row, (a, b, recipient, agents) in zip(rows, PAIRS):
+        if (row["cold_case"], row["warm_case"], row["recipient"], row["agents"]) != (a, b, recipient, agents):
+            raise ValueError("unexpected case/agent")
+        if type(row["escalation_required"]) is not bool:
+            raise ValueError("invalid escalation status")
+        safe.append(dict(cold_case=a, warm_case=b, recipient=recipient, agents=agents,
+                         cold_ms=number(row["cold_ms"]), warm_ms=number(row["warm_ms"]),
+                         cold_tokens=number(row["cold_tokens"], integer=True),
+                         warm_tokens=number(row["warm_tokens"], integer=True),
+                         escalation_required=row["escalation_required"]))
+    return safe
+
+
+def main():
+    mode = Path("docs/niharika-live-request.txt").read_text().splitlines()[0].strip()
+    if mode not in {"connectivity", "full"}:
+        raise SystemExit("Invalid test request. Choose connectivity or full.")
+    missing = [name for name in REQUIRED if not os.getenv(name, "").strip()]
+    if missing:
+        raise SystemExit("Missing environment secret names: " + ", ".join(missing))
+    if os.getenv("MEMORY_MODE") != "meko" or os.getenv("MEKO_URL") != "https://mcp.mekodata.ai/mcp":
+        raise SystemExit("Invalid live Meko configuration.")
+    if os.getenv("LLM_BASE_URL") not in ALLOWED_LLM:
+        raise SystemExit("LLM endpoint must be the official Groq or OpenAI HTTPS API.")
+    cmd = [sys.executable, "-m", "scripts.verify_live"]
+    if mode == "full":
+        cmd.append("--confirm-private-datapack-write")
+    try:
+        run = subprocess.run(cmd, capture_output=True, text=True, timeout=720)
+    except subprocess.TimeoutExpired:
+        raise SystemExit("Live verifier timed out. Inspect the private Meko portal before rerunning.")
+    output = run.stdout
+    if "PASS: Meko tool discovery and datapack read." in output.splitlines():
+        print("PASS: Meko MCP discovery and datapack read.")
+    if run.returncode:
+        # Only known stage descriptions, no remote response bodies or error details.
+        combined = output + "\n" + run.stderr
+        stages = (("Meko connectivity/read failed:", "Meko connectivity/read failed"),
+                  ("LLM failed or invalid response:", "LLM response failed validation"),
+                  ("Live LLM not verified;", "Cold case LLM not verified"),
+                  ("Cold check failed", "Not a clean cold case or retrieval failed"),
+                  ("Meko memory write was not confirmed", "Memory write not confirmed"),
+                  ("Meko readback failed", "Memory readback failed"),
+                  ("Meko indexing did not expose", "Indexing timeout"),
+                  ("Cross-agent exact reuse not verified", "Cross-agent exact reuse not verified"),
+                  ("All three agent traces were not observed", "Missing three-agent trace"))
+        for marker, label in stages:
+            if marker in combined:
+                print("FAIL:", label)
+                break
+        raise SystemExit("Live verification did not pass. Inspect private portal before retrying; a partial write may exist.")
+    if mode == "connectivity":
+        if not any(line.startswith("PASS: real LLM call, validated action and evidence;") for line in output.splitlines()):
+            raise SystemExit("Missing LLM success evidence.")
+        print("PASS: real LLM call and validated evidence; no approved learning written.")
+        return
+    try:
+        rows = safe_report(output)
+    except (ValueError, KeyError, TypeError, OverflowError):
+        raise SystemExit("Malformed or incomplete live report; no success claimed.")
+    print("PASS: two bounded LLM investigations, two approved synthetic learning writes, exact Meko cross-agent reuse.")
+    print("Measured pairs (ms and provider-reported tokens); excludes approval/indexing wait; not a production benchmark.")
+    print(json.dumps(rows, indent=2, allow_nan=False))
+    summary = os.getenv("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as file:
+            file.write("## Genuine live test: two synthetic paired cases\n\n")
+            file.write("| Cold → warm | Receiving agent | Cold ms | Warm ms | Cold tokens | Warm tokens |\n|---|---|---:|---:|---:|---:|\n")
+            for row in rows:
+                file.write(f"| {row['cold_case']} → {row['warm_case']} | {row['recipient']} | {row['cold_ms']} | {row['warm_ms']} | {row['cold_tokens']} | {row['warm_tokens']} |\n")
+            file.write("\nExcludes approval and indexing wait. One account, three logical agent IDs; not independent teammate accounts or production statistics.\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -50,7 +50,10 @@ async def verify(write):
                 if time.monotonic()>deadline:raise SystemExit("Meko indexing did not expose the approved record in 90 seconds; inspect portal before retrying.")
                 await asyncio.sleep(5)
             warm=await engine.chat("synthetic case "+b,recipient)
-            if warm["path"]!="memory" or warm["memory"]["resolution_id"]!=record or warm["memory"]["source_agent"]!="finance":raise SystemExit("Cross-agent exact reuse not verified.")
+            if (warm["path"]!="memory" or warm["agent"]!=recipient
+                or warm["events"][0]["agent"]!=recipient or warm["events"][0]["status"]!="match"
+                or warm["memory"]["resolution_id"]!=record or warm["memory"]["source_agent"]!="finance"):
+                raise SystemExit("Cross-agent exact reuse not verified.")
             results.append({"cold_case":a,"warm_case":b,"agents":agents,"recipient":recipient,"learning_id":record,"provider_ref":warm["memory"].get("provider_ref"),"cold_ms":cold["metrics"]["elapsed_ms"],"warm_ms":warm["metrics"]["elapsed_ms"],"cold_tokens":cold["metrics"]["tokens"],"warm_tokens":warm["metrics"]["tokens"],"escalation_required":warm["human_required"]})
             print("PASS:",a,"->",b,"exact Meko learning reused by",recipient)
         print(json.dumps({"mode":"live_meko","method":"two synthetic paired cases; excludes approval and indexing wait; not a production benchmark","results":results},indent=2))

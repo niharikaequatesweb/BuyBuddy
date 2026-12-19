@@ -1,0 +1,2 @@
+full
+Initial approved synthetic three-agent verification request.
