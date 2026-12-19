@@ -50,7 +50,11 @@ def create_app(store_path=None,memory=None):
         if provider.mode=="meko" and (not token or not x_review_token or not hmac.compare_digest(token,x_review_token)):
             raise HTTPException(403,"Live-mode reviewer token is required.")
         return await engine.review(ticket_id,payload.approve,payload.verified)
+    @app.get("/api/investigations")
+    def investigations():
+        return [row for row in store.investigations() if row["metrics"]["memory_mode"]==provider.mode]
     @app.get("/api/metrics")
     def metrics():return engine.metrics()
     return app
 app=create_app()
+

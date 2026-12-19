@@ -10,6 +10,7 @@ class Store:
             db.executescript("""
             CREATE TABLE IF NOT EXISTS learning (id TEXT PRIMARY KEY, record TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, payload TEXT NOT NULL, review_state TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS investigations (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS metrics (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             """)
     def connect(self):
@@ -37,3 +38,12 @@ class Store:
     def metrics(self):
         with self.connect() as db:
             return [json.loads(row[0]) for row in db.execute("SELECT payload FROM metrics ORDER BY rowid DESC LIMIT 100")]
+
+
+    def save_investigation(self, id, payload):
+        with self.connect() as db:
+            db.execute("INSERT INTO investigations VALUES (?,?)",(id,json.dumps(payload)))
+    def investigations(self):
+        with self.connect() as db:
+            rows=db.execute("SELECT i.payload,t.review_state FROM investigations i LEFT JOIN tickets t ON i.id=t.id ORDER BY i.rowid DESC LIMIT 100").fetchall()
+        return [{**json.loads(payload),"review_state":state} for payload,state in rows]

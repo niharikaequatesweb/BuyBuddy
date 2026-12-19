@@ -33,6 +33,22 @@ CASES = {c.id: c for c in [
          ("Synthetic payment audit: TWO_CAPTURED", "Automatic refund eligibility: UNKNOWN"),
          ("duplicate_charge", "manual_review_required"), False,
          "The synthetic audit shows two captured entries. This requires manual review; no refund has been issued."),
+    Case("BB-4001","refund_pending","finance",
+         ("Synthetic refund: INITIATED", "Gateway settlement: PENDING", "Refund completion: NOT VERIFIED"),
+         ("refund_initiated","settlement_pending"), True,
+         "Your demo refund has been initiated and is awaiting settlement. It has not been confirmed as credited. You do not need to submit a second refund request."),
+    Case("BB-4002","refund_pending","finance",
+         ("Synthetic refund: INITIATED", "Gateway settlement: PENDING", "Refund completion: NOT VERIFIED"),
+         ("refund_initiated","settlement_pending"), True,
+         "The synthetic refund is still awaiting settlement. No second refund request is needed; credit is not yet confirmed."),
+    Case("BB-5001","failed_payment","finance",
+         ("Synthetic payment: FAILED", "Gateway capture: NONE", "Order: NOT CREATED"),
+         ("payment_failed","no_capture","missing_order"), True,
+         "The demo payment failed and no captured charge or order was found. Verify the payment status in your account before trying checkout again."),
+    Case("BB-6001","payment_dispute","finance",
+         ("Synthetic charge: CAPTURED", "Customer authorization: UNVERIFIED", "Refund eligibility: UNKNOWN"),
+         ("captured","authorization_unverified","manual_review_required"), False,
+         "The demo payment requires a human payment-dispute review. No refund or dispute outcome has been confirmed. Never share card details or one-time codes."),
     Case("BB-3001","delivery_delay","logistics",
          ("Synthetic shipment: IN_TRANSIT", "Estimated delivery: OVERDUE"),
          ("in_transit", "overdue"), True,
@@ -58,6 +74,21 @@ PLAYBOOKS = {
         "conditions":["duplicate_charge","manual_review_required"],
         "resolution":"Verify both captured charge records and hand off to a human to determine refund eligibility; no automatic refund or promise.",
         "query":"duplicate charge two captured payment records manual refund eligibility review",
+    },
+    "refund_pending":{
+        "conditions":["refund_initiated","settlement_pending"],
+        "resolution":"Verify initiated refund and pending settlement. Do not duplicate the request or claim credit before settlement is confirmed.",
+        "query":"refund initiated pending settlement not credited duplicate refund request",
+    },
+    "failed_payment":{
+        "conditions":["payment_failed","no_capture","missing_order"],
+        "resolution":"Verify failed payment, no capture and no order. Advise checking account status before retrying checkout; do not claim refund.",
+        "query":"failed payment no capture missing order retry checkout",
+    },
+    "payment_dispute":{
+        "conditions":["captured","authorization_unverified","manual_review_required"],
+        "resolution":"Refer unverified authorization on a captured payment to human dispute review. Do not promise refund or request credentials.",
+        "query":"captured payment unrecognized transaction authorization dispute manual review",
     },
     "existing_order":{
         "conditions":["captured","order_exists"],
@@ -86,3 +117,4 @@ def is_applicable(record: dict, case: Case) -> bool:
         and isinstance(record.get("resolution_id"),str)
         and record.get("source_agent") in {"finance","technical","logistics"}
     )
+

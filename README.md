@@ -177,3 +177,14 @@ The test suite uses synthetic commerce fixtures, local persistence, and a separa
 - [Quick start](https://docs.mekodata.ai/quick-start/)
 
 > Hackathon goal: If one agent solved a problem yesterday, the next agent should be able to benefit from that validated learning today.
+
+
+## Customer service and Finance Copilot
+
+Open the root URL and choose **Customer** to chat with BuyBuddy about a synthetic case, or **Finance copilot** to inspect the persistent investigation inbox. Customer chat does not show internal memory details or approval controls. Cases are fictional and require a demo case ID (select a topic to load one); no real payment gateway or refund operation is connected. The copilot is a demonstration view, not an authenticated production employee portal.
+
+The finance fixtures include payment/order mismatch (BB-1001/1002), duplicate charges (BB-2001/2002), pending refunds (BB-4001/4002), failed payments (BB-5001), and disputed authorization (BB-6001). The existing order and logistics guardrails remain intact.
+
+**Demo sequence:** submit BB-1001 in Customer; switch to Finance copilot, inspect Finance and Technical evidence, confirm the synthetic review checkbox, and approve the reusable guidance. Switch to Customer, submit BB-1002, then return to the copilot and verify the originally Finance-authored learning is reused by Technical. Try BB-2001 or BB-6001 to see a human escalation; approving guidance does not issue a refund. Try BB-4001 and BB-4002 for refund-memory reuse. The investigation inbox is read-only and persisted to the existing SQLite state database, separated by provider mode. It exposes synthetic evidence only. The existing review endpoint still requires its configured token in Meko mode.
+
+Metrics use actual server timings and observed model token counts, with skipped calls counted as zero and missing usage unavailable. Local mode is not evidence of live Meko performance. Run the existing CI browser workflow or `python scripts/browser_smoke.py` against fresh local state; it exercises both views, persistence, approval, rejection, warm memory, guardrails and mobile overflow.

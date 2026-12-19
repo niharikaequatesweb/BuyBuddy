@@ -65,6 +65,24 @@ class AppTests(unittest.TestCase):
         case=self.chat("payment BB-1001")
         self.assertTrue(self.client.post("/api/review/"+case["ticket_id"],json={"approve":False}).json()["ok"])
         self.assertEqual(self.chat("checkout BB-1002")["path"],"first_time")
+    def test_finance_workflows_and_persisted_inbox(self):
+        refund=self.chat("Refund pending BB-4001")
+        self.assertEqual(refund["agent"],"finance")
+        self.assertIn("awaiting settlement",refund["reply"])
+        self.assertEqual(self.approve(refund)["status"],"approved")
+        repeat=self.chat("Refund not received BB-4002")
+        self.assertEqual(repeat["path"],"memory")
+        failed=self.chat("Payment failed BB-5001")
+        self.assertIn("no captured charge",failed["reply"])
+        dispute=self.chat("Unrecognized payment BB-6001")
+        self.assertTrue(dispute["human_required"])
+        self.assertFalse(self.approve(dispute,False)["ok"])
+        rows=self.client.get("/api/investigations").json()
+        self.assertEqual(len(rows),4)
+        self.assertEqual(rows[0]["ticket_id"],dispute["ticket_id"])
+        self.assertEqual(rows[0]["review_state"],"pending")
+        self.assertEqual(rows[-1]["review_state"],"approved")
+
     def test_malformed_and_stale_records(self):
         good=learning_for(CASES["BB-1001"],"finance","t1")
         self.assertTrue(is_applicable(good,CASES["BB-1002"]))
@@ -86,3 +104,4 @@ class AppTests(unittest.TestCase):
             self.assertEqual(data["llm"]["status"],"skipped")
 
 if __name__=="__main__":unittest.main()
+

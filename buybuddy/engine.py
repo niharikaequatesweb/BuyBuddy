@@ -75,10 +75,12 @@ class Engine:
             "memory_mode":self.memory.mode,"elapsed_ms":elapsed,"tokens":llm["tokens"],"llm_status":llm["status"],
             "llm_used":llm["used"],"resolved":case.verified and path!="retrieval_error"}
         self.store.add_metric(tid,metric)
-        return {"kind":"case","ticket_id":tid,"case_id":case.id,"agent":primary,"collaboration":collaboration,
+        result={"kind":"case","ticket_id":tid,"case_id":case.id,"agent":primary,"collaboration":collaboration,
             "path":path,"reply":answer,"evidence":list(case.evidence),"events":events,"memory":matched,
             "review_pending":review,"human_required":not case.verified,"review_record":learning_for(case,primary,tid) if review else None,
             "llm":llm,"metrics":metric}
+        self.store.save_investigation(tid,result)
+        return result
     async def review(self,tid,approve,verified):
         async with self.review_lock:
             payload,state=self.store.read_ticket(tid)
@@ -118,3 +120,4 @@ class Engine:
             buckets[path]={"count":len(rows),"median_ms":round(statistics.median(x["elapsed_ms"] for x in rows),2) if rows else None,
                            "median_tokens":statistics.median(tokens) if tokens else None,"measured_token_runs":len(tokens)}
         return {"summary":buckets,"runs":[x for x in events if x["memory_mode"]==self.memory.mode]}
+
