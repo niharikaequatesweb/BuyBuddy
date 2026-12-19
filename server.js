@@ -161,6 +161,9 @@ app.post("/api/orders/:id/refund", asyncRoute(async (req, res) => {
   res.json(result.rows[0]);
 }));
 
+const { registerLogisticsRoutes } = require("./logistics-agent");
+registerLogisticsRoutes(app, pool);
+
 app.use("/api", (_req, res) => res.status(404).json({ error: "API endpoint not found." }));
 app.use((err, _req, res, _next) => {
   console.error(err);
