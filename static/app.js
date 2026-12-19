@@ -13,7 +13,7 @@ async function action(approved){if(approved&&!check.checked){toast("Confirm the 
 approve.onclick=()=>action(true);reject.onclick=()=>action(false)}
 let investigations=[],selectedId=null;
 const titleOf=x=>x.metrics.issue.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
-const labelOf=x=>x.review_state==="pending"?"Needs review":x.review_state?x.review_state.replaceAll("_"," "):x.path==="retrieval_error"?"Paused":"Evidence checked";
+const labelOf=x=>x.customer_feedback?"Customer follow-up":x.review_state==="pending"?"Needs review":x.review_state?x.review_state.replaceAll("_"," "):x.path==="retrieval_error"?"Paused":"Evidence checked";
 $("employee-form").onsubmit=async e=>{e.preventDefault();employeeToken=$("employee-token").value;try{await api("/api/investigations");$("employee-token").value="";$("employee-login").hidden=true;await refreshQueue(true)}catch(err){employeeToken="";toast(err.message)}};
 function switchView(copilot){
  $("customer").hidden=copilot;$("copilot").hidden=!copilot;
@@ -30,21 +30,21 @@ $("chat-form").addEventListener("submit",async e=>{
  e.preventDefault();if(busy)return;const message=$("query").value.trim();if(!message)return;
  busy=true;$("send").disabled=$("reset").disabled=true;$("query").value="";
  bubble("user",message,"You");const pending=bubble("assistant","Checking your case…","BuyBuddy Assistant");
- try{const data=await api("/api/chat","POST",{message,category:null,active_case:activeCase,customer_view:true});pending.remove();
+ try{const data=await api("/api/chat","POST",{message,category:null,active_case:activeCase,active_ticket:lastTicket,customer_view:true});pending.remove();
  bubble("assistant",data.path==="retrieval_error"?"We couldn't verify this case right now. Please try again later.":data.reply,"BuyBuddy Assistant");
- if(data.kind==="case"){selectedId=data.ticket_id;activeCase=data.case_id;customerStatus(data);if(!config.review_token_required||employeeToken)await refreshQueue(false);}}
+ if(data.kind==="case"){selectedId=data.ticket_id;lastTicket=data.ticket_id;activeCase=data.case_id;customerStatus(data);if(!config.review_token_required||employeeToken)await refreshQueue(false);}else if(data.feedback_recorded){customerStatus(data);if(!config.review_token_required||employeeToken)await refreshQueue(false);}}
  catch(err){pending.remove();bubble("assistant",config.review_token_required&&!employeeToken?"This private demo requires an employee token. Unlock Finance copilot first.":"I couldn't complete this request. Please try again.","BuyBuddy Assistant")}
  finally{busy=false;$("send").disabled=$("reset").disabled=false;$("query").focus()}
 });
-$("reset").onclick=()=>{if(busy)return;activeCase=null;$("messages").replaceChildren();bubble("assistant","Hi! Tell me what went wrong, or choose a demo topic.","BuyBuddy Assistant");$("query").value="";$("customer-status").className="status-empty";$("customer-status").replaceChildren(el("span","◎","status-icon"),el("b","No active case"),el("p","Your investigation status will appear here."));};
+$("reset").onclick=()=>{if(busy)return;activeCase=null;lastTicket=null;$("messages").replaceChildren();bubble("assistant","Hi! Tell me what went wrong, or choose a demo topic.","BuyBuddy Assistant");$("query").value="";$("customer-status").className="status-empty";$("customer-status").replaceChildren(el("span","◎","status-icon"),el("b","No active case"),el("p","Your investigation status will appear here."));};
 function showCase(data){
  selectedId=data.ticket_id;$("selected-title").textContent=titleOf(data)+" · "+data.case_id;
  $("selected-sub").textContent=agentName(data.agent)+" specialist · Ticket "+data.ticket_id;
  $("selected-state").textContent=labelOf(data);$("case-answer").hidden=false;$("case-answer").replaceChildren(el("b","Customer response"),el("p",data.reply));
- renderTrace(data);renderReview(data);renderQueue();
+ renderTrace(data);if(data.customer_feedback)$("trace").prepend(el("div",data.customer_feedback,"safe-note"));renderReview(data);renderQueue();
 }
 function renderQueue(){
- const filter=$("queue-filter").value,rows=investigations.filter(x=>filter==="all"||(filter==="pending"?x.review_state==="pending":x.agent===filter));$("queue-count").textContent=rows.length+" of "+investigations.length+" recent cases";
+ const filter=$("queue-filter").value,rows=investigations.filter(x=>filter==="all"||(filter==="pending"?(x.review_state==="pending"||x.customer_feedback):x.agent===filter));$("queue-count").textContent=rows.length+" of "+investigations.length+" recent cases";
  const box=$("queue-list");box.replaceChildren();
  if(!rows.length)box.append(el("div","No cases in this view. Start a customer conversation.","empty"));
  rows.forEach(x=>{const b=el("button",undefined,"queue-item"+(selectedId===x.ticket_id?" selected":""));b.append(el("small",x.case_id+" · "+agentName(x.agent)),el("strong",titleOf(x)),el("span",labelOf(x),"queue-status"));b.onclick=()=>showCase(x);box.append(b)});

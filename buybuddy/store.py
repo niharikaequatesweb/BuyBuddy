@@ -58,3 +58,21 @@ class Store:
             db.execute("CREATE TABLE IF NOT EXISTS learning_audit (id TEXT PRIMARY KEY, mode TEXT NOT NULL, record TEXT NOT NULL)")
             rows=db.execute("SELECT record FROM learning_audit WHERE mode=? ORDER BY rowid DESC LIMIT 100",(mode,)).fetchall()
             return [json.loads(r[0]) for r in rows]
+
+
+    def read_investigation(self, tid):
+        with self.connect() as db:
+            row=db.execute("SELECT payload FROM investigations WHERE id=?",(tid,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def mark_customer_feedback(self,tid,case_id,mode):
+        """Persist only a synthetic feedback flag, not raw customer text."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT payload FROM investigations WHERE id=?",(tid,)).fetchone()
+            if not row:return False
+            payload=json.loads(row[0])
+            if payload["case_id"]!=case_id or payload["metrics"]["memory_mode"]!=mode:return False
+            payload["customer_feedback"]="Customer requested further human assistance."
+            db.execute("UPDATE investigations SET payload=? WHERE id=?",(json.dumps(payload),tid))
+            return True

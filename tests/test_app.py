@@ -124,6 +124,34 @@ class AppTests(unittest.TestCase):
         self.assertIn("Wait for verified settlement",case["reply"])
         self.assertEqual(case["metrics"]["tokens"],42)
 
+    def test_customer_charge_discrepancy_and_feedback_no_duplicate_investigation(self):
+        c=self.chat("I was charged THRICE for my purchase. BB-2001")
+        self.assertIn("You reported being charged 3 times",c["reply"])
+        self.assertIn("only two",c["reply"])
+        self.assertIn("unverified",c["reply"])
+        self.assertTrue(c["human_required"])
+        count=len(self.client.get("/api/metrics").json()["runs"])
+        f=self.client.post("/api/chat",json={"message":"NOT HELPFUL","active_case":c["case_id"],"active_ticket":c["ticket_id"],"customer_view":True}).json()
+        self.assertTrue(f["feedback_recorded"])
+        self.assertIn("reported 3 charges",f["reply"])
+        self.assertIn("pending or completed",f["reply"])
+        self.assertEqual(count,len(self.client.get("/api/metrics").json()["runs"]))
+        self.assertIn("further human assistance",self.client.get("/api/investigations").json()[0]["customer_feedback"])
+        self.assertIn("completion time",self.client.post("/api/chat",json={"message":"How long?","active_case":c["case_id"],"active_ticket":c["ticket_id"]}).json()["reply"])
+
+    def test_three_agent_collaboration_and_logistics_memory_reuse(self):
+        c=self.chat("I paid and my order is confirmed but not dispatched. BB-7001")
+        self.assertEqual(c["path"],"first_time")
+        self.assertEqual({e["agent"] for e in c["events"]},{"finance","technical","logistics"})
+        self.assertTrue(c["human_required"])
+        self.assertTrue(self.approve(c)["ok"])
+        w=self.chat("Paid order isn't shipped BB-7002","logistics")
+        self.assertEqual(w["path"],"memory")
+        self.assertEqual(w["memory"]["source_agent"],"finance")
+        self.assertEqual(w["agent"],"logistics")
+        self.assertTrue(w["human_required"])
+        self.assertEqual(w["metrics"]["tokens"],0)
+
     def test_malformed_and_stale_records(self):
         good=learning_for(CASES["BB-1001"],"finance","t1")
         self.assertTrue(is_applicable(good,CASES["BB-1002"]))

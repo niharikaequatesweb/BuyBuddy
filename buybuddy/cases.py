@@ -11,6 +11,7 @@ class Case:
     verified: bool
     response: str
     handoff: str | None = None
+    collaborators: tuple[str,...] = ()
 
 CASES = {c.id: c for c in [
     Case("BB-1001","payment_order_mismatch","finance",
@@ -49,6 +50,14 @@ CASES = {c.id: c for c in [
          ("Synthetic charge: CAPTURED", "Customer authorization: UNVERIFIED", "Refund eligibility: UNKNOWN"),
          ("captured","authorization_unverified","manual_review_required"), False,
          "The demo payment requires a human payment-dispute review. No refund or dispute outcome has been confirmed. Never share card details or one-time codes."),
+    Case("BB-7001","paid_order_unshipped","finance",
+         ("Synthetic payment: CAPTURED","Synthetic order: CONFIRMED","Synthetic fulfillment: NOT_DISPATCHED","Synthetic fulfillment reason: MANUAL_REVIEW_PENDING"),
+         ("captured","order_exists","not_dispatched","fulfillment_review_pending"),False,
+         "The demo payment is captured and the order is confirmed. Logistics has no dispatch confirmation; fulfillment is pending manual review. No additional payment is needed, and delivery cannot yet be promised.","technical",("logistics",)),
+    Case("BB-7002","paid_order_unshipped","logistics",
+         ("Synthetic payment: CAPTURED","Synthetic order: CONFIRMED","Synthetic fulfillment: NOT_DISPATCHED","Synthetic fulfillment reason: MANUAL_REVIEW_PENDING"),
+         ("captured","order_exists","not_dispatched","fulfillment_review_pending"),False,
+         "This demo order is paid and confirmed, but dispatch is not verified. A fulfillment specialist must review the delay. Do not pay again.","finance",("technical",)),
     Case("BB-3001","delivery_delay","logistics",
          ("Synthetic shipment: IN_TRANSIT", "Estimated delivery: OVERDUE"),
          ("in_transit", "overdue"), True,
@@ -60,6 +69,11 @@ CASES = {c.id: c for c in [
 ]}
 # Approved, generalized playbooks — the application only writes one after review.
 PLAYBOOKS = {
+    "paid_order_unshipped":{
+        "conditions":["captured","order_exists","not_dispatched","fulfillment_review_pending"],
+        "resolution":"Verify capture with Finance, confirmed order with Technical, and missing dispatch with Logistics. Request manual fulfillment review without duplicate payment or delivery promises.",
+        "query":"paid confirmed order not dispatched fulfillment manual review finance technical logistics",
+    },
     "payment_order_mismatch": {
         "conditions":["captured","missing_order","reconciliation_verified"],
         "resolution":"Verify captured payment and missing order using the same checkout reference. Do not charge again; hand off the mismatch to authorized reconciliation and confirm the result.",
@@ -122,6 +136,7 @@ def is_applicable(record: dict, case: Case) -> bool:
 # Human reviewers and the model can select only evidence-grounded, read-only
 # next steps. The safety-critical case response is never replaced.
 NEXT_STEPS = {
+    "paid_order_unshipped":("Ask Logistics to review the dispatch exception using the confirmed order and payment evidence.","Escalate the fulfillment review without creating a second order or charge."),
     "payment_order_mismatch": ("Check the captured payment and order against the same checkout reference.", "Request a synthetic order-reconciliation status check; do not pay again."),
     "existing_order": ("Review the confirmed order status.", "Keep the existing order reference; no second order is needed."),
     "duplicate_charge": ("Ask a human specialist to compare the two captured records.", "Request a human refund-eligibility review; no refund is promised."),
@@ -144,7 +159,8 @@ def infer_case(message, active_case=None):
         return CASES.get(ids[0]), False
     patterns = [
         ("payment_dispute", r"unauthori[sz]ed|unrecogni[sz]ed|dispute|fraud|don.t recogni[sz]e"),
-        ("duplicate_charge", r"twice|duplicate|double charg|two charges"),
+        ("duplicate_charge", r"twice|thrice|duplicate|double charg|triple charg|(?:two|three|four|[2-9]) (?:times|charges)"),
+        ("paid_order_unshipped", r"(?:paid|payment|confirmed).*(?:not shipped|not dispatched|never shipped|hasn.t shipped|no shipment)"),
         ("refund_pending", r"refund|money back|credited back"),
         ("failed_payment", r"payment.*fail|fail.*payment|declined|payment.*unsuccessful"),
         ("payment_order_mismatch", r"no order|missing order|order.*not.*confirm|paid.*not|payment.*deduct|checkout.*no|debited.*not"),

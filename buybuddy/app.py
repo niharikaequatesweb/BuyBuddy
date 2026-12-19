@@ -28,6 +28,7 @@ def create_app(store_path=None,memory=None):
         message: str=Field(min_length=1,max_length=500)
         category: Literal["finance","technical","logistics"]|None=None
         active_case: str|None=Field(default=None,max_length=7)
+        active_ticket: str|None=Field(default=None,max_length=12)
         customer_view: bool=False
     class ReviewInput(BaseModel):
         approve: bool
@@ -58,9 +59,9 @@ def create_app(store_path=None,memory=None):
     @app.post("/api/chat")
     async def chat(payload:ChatInput,x_review_token:str|None=Header(default=None)):
         if provider.mode=="meko" or os.getenv("LLM_API_KEY","").strip(): protect(x_review_token)
-        result=await engine.chat(payload.message,payload.category,payload.active_case)
+        result=await engine.chat(payload.message,payload.category,payload.active_case,payload.active_ticket)
         if payload.customer_view or (requires_token() and not authorized(x_review_token)):
-            return {k:v for k,v in result.items() if k in {"kind","ticket_id","case_id","path","reply","human_required","followup","synthetic"}}
+            return {k:v for k,v in result.items() if k in {"kind","ticket_id","case_id","path","reply","human_required","followup","synthetic","feedback_recorded"}}
         return result
     @app.post("/api/review/{ticket_id}")
     async def review(ticket_id:str,payload:ReviewInput,x_review_token:str|None=Header(default=None)):

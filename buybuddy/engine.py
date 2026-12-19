@@ -8,7 +8,8 @@ from .llm import investigate
 
 AGENTS={"finance":"Finance","technical":"Technical","logistics":"Logistics"}
 def choose_agent(text,case,category=None):
-    eligible={case.agent} if not case.handoff else {case.agent,case.handoff}
+    eligible={case.agent,*case.collaborators}
+    if case.handoff:eligible.add(case.handoff)
     if category in eligible: return category
     lower=text.lower()
     if case.issue=="payment_order_mismatch":
@@ -20,16 +21,40 @@ class Engine:
     def __init__(self,store,memory):
         self.store,self.memory=store,memory
         self.review_lock=asyncio.Lock()
-    async def chat(self,message,category=None,active_case=None):
+    async def chat(self,message,category=None,active_case=None,active_ticket=None):
         start=time.perf_counter()
         case, followup=infer_case(message,active_case)
         if case is None:
             return {"kind":"clarification","reply":"Tell me whether your issue is a payment, refund, dispute, checkout or delivery problem, or choose a synthetic case. Never share real payment details."}
-        # An ongoing conversation uses its synthetic case context; follow-up is
-        # an actual fresh lookup, not a claim that a prior result is current.
+        # A dissatisfied customer is not a fresh investigation and should not
+        # receive the identical fixture response or inflate benchmark counts.
+        if followup:
+            previous=self.store.read_investigation(active_ticket) if active_ticket else None
+            if previous and (previous["case_id"]!=case.id or previous["metrics"]["memory_mode"]!=self.memory.mode):previous=None
+            dissatisfied=bool(re.search(r"not helpful|not satisfied|unhelpful|useless|human|speak to|agent please|still (?:wrong|unresolved)",message,re.I))
+            if dissatisfied:
+                queued=bool(previous and self.store.mark_customer_feedback(active_ticket,case.id,self.memory.mode))
+                reply="I’m sorry — repeating the same answer isn’t helpful. "
+                if case.issue=="duplicate_charge":
+                    count=previous.get("reported_charge_count") if previous else None
+                    if count and count!=2:reply+=f"You reported {count} charges, while this demo audit confirms only two. The additional charge is unverified. "
+                    reply+="Can you clarify whether the additional entry is pending or completed? Please do not share card details or codes. "
+                else:reply+="Tell me which part is still unresolved: the status, the next step, or the evidence? "
+                reply+=("I recorded your request for further human assistance in the demo investigation inbox." if queued else "Please select the synthetic case again so the employee view can track the request.")
+                return {"kind":"followup","case_id":case.id,"ticket_id":active_ticket if queued else None,"path":"followup","reply":reply,"human_required":True,"followup":True,"synthetic":True,"feedback_recorded":queued}
+            if re.search(r"\b(when|how long|time|eta)\b",message,re.I):
+                return {"kind":"followup","case_id":case.id,"ticket_id":active_ticket if previous else None,"reply":"I don’t have a verified completion time in this synthetic case. I won't invent a deadline. A specialist can confirm the status after the outstanding check.","followup":True,"synthetic":True}
+            if not re.search(r"\b(status|update|why|what next|what now|should i|again)\b",message,re.I) and not re.search(r"refund|charge|payment|order|delivery|shipment|checkout|parcel|pending|completed",message,re.I):
+                return {"kind":"clarification","reply":"I have your demo case context. What would you like me to clarify — the evidence, next step, or human specialist review?","followup":True,"synthetic":True}
         primary=choose_agent(message,case,category)
         tid=uuid.uuid4().hex[:12]
         events=[]
+        reported_count=None
+        if case.issue=="duplicate_charge":
+            claim=re.search(r"\b(thrice|triple(?=\s+charg)|(?:three|four|five|six|seven|eight|nine|[3-9])(?=\s+(?:times|charges?)))\b",message,re.I)
+            if claim:reported_count={"thrice":3,"triple":3,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9}.get(claim.group(1).lower())
+            if claim and reported_count is None:reported_count=int(claim.group(1))
+
         first=await self.memory.search(case.issue,primary,tid+"-"+primary)
         matched=next((r for r in first.records if is_applicable(r,case)),None) if first.status=="ok" else None
         events.append({"agent":primary,"action":"Search memory and policies","status":("match" if matched else "miss") if first.status=="ok" else "error","policy_hits":first.policy_hits,"policy_refs":first.policy_refs})
@@ -45,19 +70,25 @@ class Engine:
             answer=case.response
         else:
             path="first_time"
-            if case.handoff:
-                collaboration=case.handoff if case.handoff!=primary else ("technical" if primary=="finance" else "finance")
-                secondary=await self.memory.search(case.issue,collaboration,tid+"-"+collaboration)
+            partners=[x for x in dict.fromkeys((case.agent,case.handoff,*case.collaborators)) if x and x!=primary]
+            for partner in partners:
+                if collaboration is None:collaboration=partner
+                secondary=await self.memory.search(case.issue,partner,tid+"-"+partner)
                 other=next((r for r in secondary.records if is_applicable(r,case)),None) if secondary.status=="ok" else None
-                events.append({"agent":collaboration,"action":"Handoff: search memory and verify case context","status":("match" if other else "miss") if secondary.status=="ok" else "error","policy_hits":secondary.policy_hits,"policy_refs":secondary.policy_refs})
+                events.append({"agent":partner,"action":"Handoff: search memory and verify case context","status":("match" if other else "miss") if secondary.status=="ok" else "error","policy_hits":secondary.policy_hits,"policy_refs":secondary.policy_refs})
                 if secondary.status!="ok":
                     path="retrieval_error"
                     answer="A collaborating agent could not verify shared memory. This case is paused for review."
+                    break
                 elif other:
                     path="memory"
                     matched=other
                     answer=case.response
+                    break
             if path=="first_time":
+                if case.issue=="paid_order_unshipped":
+                    for specialist,evidence in (("finance",case.evidence[0]),("technical",case.evidence[1]),("logistics",case.evidence[2]+"; "+case.evidence[3])):
+                        events.append({"agent":specialist,"action":"Read-only fixture check: "+evidence,"status":"verified"})
                 llm=await investigate(case)
                 events.append({"agent":primary,"action":"Investigate fresh synthetic evidence","status":"verified" if case.verified else "escalated"})
                 answer=case.response
@@ -74,6 +105,9 @@ class Engine:
         if path!="retrieval_error":
             choice=matched.get("next_step",0) if matched else llm.get("choice",0)
             answer += " Next step: "+guidance(case,choice)
+            if reported_count and reported_count!=2:
+                answer=f"You reported being charged {reported_count} times. This synthetic record confirms only two captured charges; the additional charge or charges are unverified. Is the additional entry pending or completed? A human reviewer must reconcile the discrepancy. No refund has been issued."
+                events.append({"agent":primary,"action":"Customer report differs from fixture evidence; escalate discrepancy","status":"escalated"})
         elapsed=round((time.perf_counter()-start)*1000,2)
         metric={"ticket_id":tid,"case_id":case.id,"agent":primary,"issue":case.issue,"path":path,
             "memory_mode":self.memory.mode,"elapsed_ms":elapsed,"tokens":llm["tokens"],"llm_status":llm["status"],
@@ -82,7 +116,7 @@ class Engine:
         result={"kind":"case","ticket_id":tid,"case_id":case.id,"agent":primary,"collaboration":collaboration,
             "path":path,"reply":answer,"evidence":list(case.evidence),"events":events,"memory":matched,
             "review_pending":review,"human_required":not case.verified,"review_record":learning_for(case,primary,tid) if review else None,
-            "llm":llm,"metrics":metric,"followup":followup,"synthetic":True,"next_steps":list(NEXT_STEPS[case.issue]),"suggested_step":llm.get("choice",0)}
+            "llm":llm,"metrics":metric,"followup":followup,"synthetic":True,"next_steps":list(NEXT_STEPS[case.issue]),"suggested_step":llm.get("choice",0),"reported_charge_count":reported_count}
         self.store.save_investigation(tid,result)
         return result
     async def review(self,tid,approve,verified,next_step=None,review_note=None):
