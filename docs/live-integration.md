@@ -25,7 +25,7 @@ MEKO_API_KEY=YOUR_PRIVATE_MEKO_KEY
 MEKO_DATAPACK_ID=YOUR_TEST_DATAPACK_ID
 LLM_API_KEY=YOUR_PRIVATE_GROQ_KEY
 LLM_BASE_URL=https://api.groq.com/openai/v1
-LLM_MODEL=openai/gpt-oss-20b
+LLM_MODEL=openai/gpt-oss-120b
 REVIEW_TOKEN=YOUR_RANDOM_PRIVATE_REVIEWER_TOKEN
 STATE_DB=.state/meko-private.sqlite3
 ```
@@ -72,9 +72,10 @@ owner as reviewer, restrict the deployment branch to the exact feature_niharika
 branch, and disallow administrator bypass. Leave prevent self-review unchecked
 if the owner triggers and approves the test. Do not use repository-level secrets
 for this shared repository. Store MEKO_API_KEY, MEKO_DATAPACK_ID, LLM_API_KEY and
-REVIEW_TOKEN as environment secrets. Set LLM_BASE_URL and LLM_MODEL as environment
-variables if overriding the default Groq endpoint/model. The workflow fixes the
-Meko HTTPS endpoint and live mode and accepts only official Groq/OpenAI LLM URLs.
+REVIEW_TOKEN as environment secrets. The protected branch workflow explicitly selects the official Groq HTTPS endpoint
+and openai/gpt-oss-120b (the owner-requested model); local .env remains configurable.
+The workflow fixes the Meko HTTPS endpoint and live mode. On a Groq completion 404,
+it checks model visibility with the same credential and emits only a safe diagnostic.
 
 The first branch-only run is triggered by docs/niharika-live-request.txt; GitHub
 requires a workflow on the default branch for the manual dispatch button, so
@@ -90,7 +91,8 @@ In Actions, open "Niharika - protected live integration", select the matching
 commit, choose Review deployments > niharika-private > Approve and deploy.
 Approve only a trusted commit and only after confirming the datapack is dedicated
 to synthetic testing. If there is no approval prompt, cancel the job and check
-environment protection before running again. The full test fails if either case
+environment protection before running again. Both cold investigations and their LLM responses must pass before any memory write.
+The full test fails if either case
 is already warm, any real LLM response is invalid, a write is unconfirmed, or
 the recipient's first search does not reuse the exact Finance-authored record.
 No payment action is performed. A failed or partial run may already have written

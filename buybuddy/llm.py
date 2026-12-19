@@ -16,13 +16,30 @@ async def investigate(case):
     if base in {"https://api.groq.com/openai/v1","https://api.openai.com/v1"}:
         options["response_format"]={"type":"json_object"}
     if base=="https://api.groq.com/openai/v1" and model in {"openai/gpt-oss-20b","openai/gpt-oss-120b"}:
-        options["reasoning_effort"]="low"
+        options["reasoning_effort"]="medium" if model=="openai/gpt-oss-120b" else "low"
+        options["max_completion_tokens"]=2048
+        options["stream"]=False
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             result=await client.post(base+"/chat/completions",headers={"Authorization":f"Bearer {key}"},json={
                 "model":model,**options,"messages":[
                     {"role":"system","content":"Select the most relevant safe next step from the supplied list for this synthetic support case. Return JSON only: {\"choice\": integer index, \"evidence\": [zero-based evidence indexes]}. Never invent facts or propose actions outside the list."},
                     {"role":"user","content":json.dumps({"issue":case.issue,"evidence":case.evidence,"allowed_next_steps":NEXT_STEPS[case.issue]})}]})
+            if result.status_code==404 and base=="https://api.groq.com/openai/v1":
+                # Check model visibility with the same credential; return only a
+                # bounded diagnostic, never provider messages, lists or tokens.
+                diagnostic="model_list_unavailable"
+                try:
+                    models=await client.get(base+"/models",headers={"Authorization":f"Bearer {key}"})
+                    if models.status_code in (401,403):
+                        diagnostic="model_list_unauthorized"
+                    elif models.status_code==200:
+                        entries=models.json().get("data")
+                        if isinstance(entries,list):
+                            diagnostic=("listed_model_completion_not_found" if any(isinstance(entry,dict) and entry.get("id")==model for entry in entries) else "model_not_listed")
+                except Exception:
+                    pass
+                return {"used":True,"status":"error","tokens":None,"summary":None,"model":model,"choice":0,"diagnostic":diagnostic}
             result.raise_for_status()
             payload=result.json()
             usage=payload.get("usage") or {}

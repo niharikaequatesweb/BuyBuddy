@@ -1,2 +1,2 @@
-connectivity
-Run a no-approved-learning-write diagnostic after LLM validation failed. Check the dedicated datapack before any further full run.
+full
+Explicit request to verify GPT-OSS 120B and complete two synthetic cold/warm pairs; check both cold cases before writing.

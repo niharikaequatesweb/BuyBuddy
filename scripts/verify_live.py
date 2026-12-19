@@ -33,12 +33,18 @@ async def verify(write):
     with tempfile.TemporaryDirectory() as folder:
         engine=Engine(Store(Path(folder)/"isolation.sqlite3"),meko)
         results=[]
+        # Establish both truly cold, successful LLM investigations before any
+        # synthetic write. A failed second LLM must not create a partial write.
+        prepared=[]
         for a,b,recipient in (("BB-1001","BB-1002","technical"),("BB-7001","BB-7002","logistics")):
             cold=await engine.chat("synthetic case "+a,"finance")
             if cold.get("path")!="first_time":raise SystemExit("Cold check failed for "+a+". Use a fresh test datapack with no previous BuyBuddy learning.")
             if cold["llm"]["status"]!="ok":raise SystemExit("Live LLM not verified; no new learning approved for "+a+"; LLM diagnostic: "+cold["llm"].get("diagnostic",cold["llm"]["status"]))
             agents=sorted({e["agent"] for e in cold["events"]})
             if a=="BB-7001" and agents!=["finance","logistics","technical"]:raise SystemExit("All three agent traces were not observed.")
+            prepared.append((a,b,recipient,cold,agents))
+        print("PASS: both cold cases and real LLM decisions verified before writes.")
+        for a,b,recipient,cold,agents in prepared:
             approved=await engine.review(cold["ticket_id"],True,True,1)
             if approved.get("status")!="approved":raise SystemExit("Meko memory write was not confirmed: "+approved.get("status","unknown"))
             record=approved["memory"]["resolution_id"]

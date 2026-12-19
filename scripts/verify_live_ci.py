@@ -80,7 +80,7 @@ def main():
             if marker in combined:
                 print("FAIL:", label)
                 break
-        for code in ("bad_request","unauthorized","forbidden","not_found","rate_limit","provider_http_error","timeout","network_error","unexpected_response","invalid_output","not_configured","error"):
+        for code in ("bad_request","unauthorized","forbidden","not_found","model_list_unavailable","model_list_unauthorized","model_not_listed","listed_model_completion_not_found","rate_limit","provider_http_error","timeout","network_error","unexpected_response","invalid_output","not_configured","error"):
             if any(line.endswith("LLM failed or invalid response: "+code) or line.endswith("LLM diagnostic: "+code) for line in combined.splitlines()):
                 print("LLM diagnostic:", code)
                 break
