@@ -32,7 +32,7 @@ function registerLogisticsRoutes(app, pool) {
     const message = String(req.body.message || "").trim();
     if (!message) return res.status(400).json({ error: "Enter a message for the Logistics Agent." });
     const lower = message.toLowerCase();
-    const idMatch = message.match(/(?:order\\s*#?\\s*|#)(\\d+)/i) || message.match(/\\b(\\d{1,8})\\b/);
+    const idMatch = message.match(/(?:order\s*#?\s*|#)(\d+)/i) || message.match(/\b(\d{1,8})\b/);
     const orderId = idMatch ? Number(idMatch[1]) : null;
 
     if (/help|what can you do|options/.test(lower)) {
