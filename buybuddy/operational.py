@@ -145,7 +145,7 @@ class OperationalDB:
             record=self._resolve(db,ref)
             if not record: return None
             cid=record['checkout_id']
-            p=self._rows(db,'SELECT payment_id,status,amount,authorization,refund_eligibility FROM payments WHERE checkout_id=? ORDER BY payment_id',cid)
+            p=self._rows(db,'SELECT payment_id,status,amount,"authorization",refund_eligibility FROM payments WHERE checkout_id=? ORDER BY payment_id',cid)
             refunds=self._rows(db,'SELECT r.refund_id,r.amount,r.status,r.settlement FROM refunds r JOIN payments p USING(payment_id) WHERE p.checkout_id=?',cid)
             logs=self._rows(db,'SELECT * FROM technical_logs WHERE checkout_id=? ORDER BY log_id',cid)
             hooks=self._rows(db,'SELECT webhook_id,event_type,status FROM webhook_events WHERE checkout_id=?',cid)
