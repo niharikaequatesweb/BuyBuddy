@@ -168,7 +168,7 @@ with sync_playwright() as p:
     print("PASS: customer registration, product photos, checkout repair, account isolation and sign-in")
     # Fresh guest sessions exercise real simulated corrective actions with typed requests.
     for outcome,prompt,title,followup,expected in [
-        ("refund_issue","I've been waiting for my money back","Refund reconciled","When will I get my refund?","now completed"),
+        ("refund_issue","I've been waiting for my money back","Refund reconciled","When will I get my refund?","completed and credited"),
         ("delivery_issue","My parcel hasn't shipped yet","Dispatch released","When will it arrive?","estimated delivery date"),
         ("technical_issue","The checkout keeps giving me a 502 error","Checkout repaired","Can I try again?","retry the same demo checkout")]:
         guest=browser.new_page(viewport={"width":390,"height":844})
@@ -188,7 +188,7 @@ with sync_playwright() as p:
         expect(guest.locator("#chat-log .bubble.bot").last).to_contain_text(expected,timeout=15000)
         expect(guest.locator("#chat-send")).to_be_enabled(timeout=15000)
         if outcome=="technical_issue":
-            guest.get_by_role("button",name="Retry demo checkout",exact=True).click()
+            guest.locator("#chat-options").get_by_role("button",name="Retry demo checkout",exact=True).click()
             guest.get_by_role("button",name="Confirm demo retry").click()
             expect(guest.locator("#chat-log")).to_contain_text("One simulated payment was recorded",timeout=15000)
             guest.locator("#chat-options").get_by_role("button",name="View my order").click()

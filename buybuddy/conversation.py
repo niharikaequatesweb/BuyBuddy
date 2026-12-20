@@ -38,6 +38,14 @@ def followup(message,record,previous,receipt):
             return refund_status(record)
         if intent=="delivery" and receipt["action_type"]!="release_dispatch":
             return delivery_status(record)
+        # Answer the new question from the verified state instead of replaying
+        # the original investigation. Keep the actual receipt as the source.
+        if receipt["action_type"]=="reconcile_refund":
+            return refund_status(record)+" There is no need to submit another refund request."
+        if receipt["action_type"]=="release_dispatch":
+            return delivery_status(record)+f" Your tracking reference is {receipt['reference']}."
+        if receipt["action_type"]=="repair_checkout" and receipt.get("retry_ready"):
+            return "Yes — the checkout service is healthy now. You can retry the same demo checkout when you're ready. No payment has been taken."
         return action_reply(receipt)
     if previous and re.search(r"\b(when|how long|eta|what next|what now|next step|status|update|why|how much|again|did you|is it|already|what happened|can i|should i)\b",q,re.I):
         if intent=="refund" or record["refunds"]:return refund_status(record)
