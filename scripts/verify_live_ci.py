@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -51,8 +52,8 @@ def safe_report(output, resume=False):
 
 def main():
     mode = Path("docs/niharika-live-request.txt").read_text().splitlines()[0].strip()
-    if mode not in {"connectivity", "full", "resume"}:
-        raise SystemExit("Invalid test request. Choose connectivity, full or resume.")
+    if mode not in {"connectivity", "full", "resume", "existing"}:
+        raise SystemExit("Invalid test request. Choose connectivity, full, resume or existing.")
     missing = [name for name in REQUIRED if not os.getenv(name, "").strip()]
     if missing:
         raise SystemExit("Missing environment secret names: " + ", ".join(missing))
@@ -60,6 +61,23 @@ def main():
         raise SystemExit("Invalid live Meko configuration.")
     if os.getenv("LLM_BASE_URL") not in ALLOWED_LLM:
         raise SystemExit("LLM endpoint must be the official Groq or OpenAI HTTPS API.")
+    if mode == "existing":
+        # Dedicated synthetic readback only: this script emits fixed case IDs and timings.
+        try:
+            run = subprocess.run([sys.executable,"-m","scripts.verify_existing_meko"],
+                                 capture_output=True,text=True,timeout=600)
+        except subprocess.TimeoutExpired:
+            raise SystemExit("Readback timed out; no approved learning written.")
+        for line in run.stdout.splitlines():
+            if re.fullmatch(r"PASS: BB-1001 → BB-1002 Finance → Technical, same human-approved Meko resolution, current database evidence verified, zero model tokens, [0-9]+\.[0-9]{2} ms",line) or re.fullmatch(r"PASS: BB-7001 → BB-7002 Finance → Logistics, same human-approved Meko resolution, current database evidence verified, zero model tokens, [0-9]+\.[0-9]{2} ms",line):
+                print(line)
+            elif re.fullmatch(r"FAIL: (BB-1001 → BB-1002|BB-7001 → BB-7002) (provider search failed|no shared Finance-approved record retrieved|exact reuse not verified)",line):
+                print(line)
+            elif line=="PASS: both cross-agent Meko pairs verified; no approved learning written; no cold timing claimed.":
+                print(line)
+        if run.returncode:
+            raise SystemExit("Readback incomplete; no approved learning written.")
+        return
     cmd = [sys.executable, "-m", "scripts.verify_live"]
     if mode in {"full","resume"}:
         cmd.append("--confirm-private-datapack-write")
