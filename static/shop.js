@@ -41,3 +41,5 @@ $("chat-form").onsubmit=e=>{e.preventDefault();if(busy)return;const value=$("cha
 for(const [icon,t] of topics){const b=btn("",()=>startTopic(t));b.append(node("span",icon),node("strong",t));$("help-topics").append(b)}
 const ready=api("/api/customer/session","POST").catch(e=>{$("guest-badge").textContent="Session unavailable";toast(e.message);throw e});
 (async()=>{try{products=await api("/api/products");renderProducts();renderCart();await loadOrders();history=(await api("/api/customer/history")).conversations;if(!$("chat-window").hidden&&$("chat-log").children.length===1&&!chosen)newChat()}catch(e){toast(e.message)}})();
+
+$("account-open").onclick=()=>$("account-dialog").showModal();$("account-close").onclick=$("guest-continue").onclick=()=>$("account-dialog").close();$("customer-continue").onclick=()=>{$("account-note").textContent="Customer registration is not available yet. You can continue with your private demo guest session."};
