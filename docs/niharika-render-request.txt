@@ -1,2 +1,1 @@
-verify-restored
-CHK-93B717377DFB
+verify-immediate
