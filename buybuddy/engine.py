@@ -24,7 +24,7 @@ class Engine:
         self.store,self.memory=store,memory
         self.review_lock=asyncio.Lock()
         self.operational=OperationalDB(store.path)
-    async def chat(self,message,category=None,active_case=None,active_ticket=None):
+    async def chat(self,message,category=None,active_case=None,active_ticket=None,customer_session=None):
         start=time.perf_counter()
         # Explicit order/checkout references always win over symptom-only example routing.
         refs=re.findall(r"\b(?:CHK|ORD|SUP)-[A-Z0-9]{5,12}\b|\bBB-\d{4}\b",message.upper())
@@ -147,6 +147,7 @@ class Engine:
             "path":path,"reply":answer,"evidence":list(case.evidence),"events":events,"memory":matched,
             "operational":operational,"review_pending":review,"human_required":not case.verified or path=="retrieval_error","review_record":learning_for(case,primary,tid) if review else None,
             "llm":llm,"metrics":metric,"followup":followup,"synthetic":True,"next_steps":list(NEXT_STEPS[case.issue]),"suggested_step":llm.get("choice",0),"reported_charge_count":reported_count}
+        if customer_session:result["customer_session"]=customer_session
         self.store.save_investigation(tid,result)
         return result
     async def review(self,tid,approve,verified,next_step=None,review_note=None,promote_shared=False):

@@ -72,7 +72,8 @@ class OperationalDB:
                 db.execute('INSERT INTO refunds VALUES (?,?,?,?,?)',('REF-'+ref[4:],payment_id,total,'INITIATED','PENDING'))
         if not no_order:
             status='NOT_DISPATCHED' if issue=='paid_order_unshipped' else 'IN_TRANSIT' if issue=='delivery_delay' else 'DELIVERED'
-            eta='2020-01-01' if issue=='delivery_delay' else '2026-12-04'
+            if source=='store' and issue=='existing_order':status='NOT_DISPATCHED'
+            eta=(date.today()+timedelta(days=5)).isoformat() if source=='store' else '2020-01-01' if issue=='delivery_delay' else '2026-12-04'
             reason='MANUAL_REVIEW_PENDING' if issue=='paid_order_unshipped' else 'NONE'
             shipment='SHP-'+ref[4:]
             db.execute('INSERT INTO shipments VALUES (?,?,?,?,?,?)',(shipment,order_id,'Demo carrier',status,eta,reason))
@@ -96,7 +97,7 @@ class OperationalDB:
     def catalog(self):
         with closing(self.connect(True)) as db:
             return [dict(r) for r in db.execute('SELECT p.product_id,p.name,p.description,p.price,i.available FROM products p JOIN inventory i USING(product_id) WHERE featured=1 ORDER BY product_id')]
-    def simulate(self,items):
+    def simulate(self,items,customer_id='C-0001',issue='payment_order_mismatch'):
         # Only cart writes are allowed here. No external payment or inventory changes.
         if not items or len(items)>10: raise ValueError('Choose 1–10 demo products.')
         with closing(self.connect()) as db, db:
@@ -114,8 +115,30 @@ class OperationalDB:
                 if not row or q>row['available']: raise ValueError('Invalid demo product or quantity.')
                 lines.append((pid,q,row['price']))
             ref='CHK-'+uuid.uuid4().hex[:12].upper()
-            self.insert_checkout(db,ref,'C-0001',lines,'payment_order_mismatch','store',ref,'BB-1001')
-            return {'checkout_id':ref,'amount':sum(q*p for _,q,p in lines),'currency':'INR','synthetic':True,'order_id':None}
+            if customer_id.startswith('G-'):
+                db.execute("INSERT INTO customers VALUES (?,?,?) ON CONFLICT(customer_id) DO NOTHING",(customer_id,'Demo guest','ACTIVE'))
+            template='BB-1001' if issue=='payment_order_mismatch' else 'BB-1003'
+            self.insert_checkout(db,ref,customer_id,lines,issue,'store',ref,template)
+            return {'checkout_id':ref,'amount':sum(q*p for _,q,p in lines),'currency':'INR','synthetic':True,'order_id':None if issue=='payment_order_mismatch' else 'ORD-'+ref[4:]}
+    def customer_orders(self,customer_id,samples=()):
+        """Only the guest's own data plus explicitly allowed fictional sample checkouts."""
+        with closing(self.connect(True)) as db:
+            sample_sql=" OR (c.source='seed' AND st.support_id IN ("+','.join('?' for _ in samples)+"))" if samples else ""
+            rows=db.execute("""SELECT c.checkout_id,c.amount,c.created_at,c.source,o.order_id,o.status,
+                st.support_id,sh.status shipment_status FROM checkouts c
+                LEFT JOIN orders o USING(checkout_id) LEFT JOIN support_tickets st USING(checkout_id)
+                LEFT JOIN shipments sh USING(order_id) WHERE (c.customer_id=?"""+sample_sql+
+                ") ORDER BY c.created_at DESC,c.checkout_id DESC LIMIT 100",(customer_id,*samples)).fetchall()
+            result=[]
+            for raw in rows:
+                row=dict(raw);ref=row["checkout_id"]
+                row["items"]=self._rows(db,"SELECT p.product_id,p.name,ci.quantity,ci.unit_price FROM checkout_items ci JOIN products p USING(product_id) WHERE ci.checkout_id=?",ref)
+                row["payments"]=self._rows(db,"SELECT status,amount FROM payments WHERE checkout_id=? ORDER BY payment_id",ref)
+                row["refunds"]=self._rows(db,"SELECT r.status,r.amount,r.settlement FROM refunds r JOIN payments p USING(payment_id) WHERE p.checkout_id=?",ref)
+                row["sample"]=row.pop("source")=="seed"
+                row.pop("support_id",None)
+                result.append(row)
+            return result
     def resolve(self,ref):
         with closing(self.connect(True)) as db:
             return self._resolve(db,ref)

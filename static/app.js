@@ -15,8 +15,9 @@ approve.onclick=()=>action(true);reject.onclick=()=>action(false)}
 let investigations=[],selectedId=null;
 const titleOf=x=>x.metrics.issue.replaceAll("_"," ").replace(/^./,c=>c.toUpperCase());
 const labelOf=x=>x.customer_feedback?"Customer follow-up":x.review_state==="pending"?"Needs review":x.review_state?x.review_state.replaceAll("_"," "):x.path==="retrieval_error"?"Paused":"Evidence checked";
-$("employee-form").onsubmit=async e=>{e.preventDefault();employeeToken=$("employee-token").value;try{await api("/api/investigations");$("employee-token").value="";$("employee-login").hidden=true;await refreshQueue(true)}catch(err){employeeToken="";toast(err.message)}};
+$("employee-form").onsubmit=async e=>{e.preventDefault();employeeToken=$("employee-token").value;try{await api("/api/investigations");$("employee-token").value="";$("employee-login").hidden=true;await refreshQueue(true);await refreshLab()}catch(err){employeeToken="";toast(err.message)}};
 function switchView(copilot){
+ if(!copilot&&config.review_token_required&&!employeeToken){copilot=true;toast("Unlock the employee workspace to use the demo lab.");}
  $("customer").hidden=copilot;$("copilot").hidden=!copilot;
  for(const [id,active] of [["copilot-tab",copilot],["customer-tab",!copilot]]){ $(id).classList.toggle("active",active);$(id).setAttribute("aria-pressed",String(active)); }
  if(copilot){$("employee-login").hidden=!config.review_token_required||!!employeeToken;if(!config.review_token_required||employeeToken)refreshQueue(true);}
@@ -76,7 +77,7 @@ async function refreshMetrics(){
 }
 $("refresh").onclick=()=>refreshQueue(true);
 $("check").onclick=async()=>{const b=$("check");b.disabled=true;try{const r=await api("/api/check","POST");toast(r.message);if(r.ok&&r.mode==="meko")$("mode").textContent=r.llm_status==="ok"?"Meko + LLM verified":"Meko read verified · LLM "+r.llm_status}catch(e){toast(e.message)}finally{b.disabled=false}};
-(async()=>{try{config=await api("/api/config");$("mode").textContent=config.memory_mode==="meko"?(config.meko_credentials_configured?"Meko configured · not verified":"Meko credentials missing"):"Local demo · no Meko";if(!config.review_token_required)await refreshQueue(false)}catch(e){$("mode").textContent="Server unavailable";toast(e.message)}})();
+(async()=>{try{config=await api("/api/config");$("mode").textContent=config.memory_mode==="meko"?(config.meko_credentials_configured?"Meko configured · not verified":"Meko credentials missing"):"Local demo · no Meko";if(!config.review_token_required){switchView(false);await refreshQueue(false)}else switchView(true)}catch(e){$("mode").textContent="Server unavailable";toast(e.message)}})();
 
 async function refreshMemory(){
  const d=await api("/api/memory"),box=$("memory-list");box.replaceChildren();box.className=d.records.length?"memory-list":"empty";
@@ -100,7 +101,8 @@ $("order-search-form").onsubmit=e=>{e.preventDefault();orderQuery=$("order-searc
 let scenarioCatalog=[];
 function renderCatalog(){const query=$("catalog-search").value.trim().toLowerCase(),agent=$("catalog-agent").value;const matching=scenarioCatalog.filter(x=>(agent==="all"||x.agent===agent)&&[x.id,x.source_id,x.issue,x.title,x.priority,x.example].filter(Boolean).join(" ").toLowerCase().includes(query));$("catalog-count").textContent=`${matching.length} of ${scenarioCatalog.length} synthetic scenarios`;const list=$("catalog-results");list.replaceChildren();for(const x of matching){const b=el("button",undefined,"catalog-item");b.type="button";b.append(el("b",x.title),el("small",`${x.id}${x.source_id?" · "+x.source_id:""} · ${agentName(x.agent)} · ${x.priority}`));b.onclick=()=>prepareScenario(`${x.example} ${x.id}`);list.append(b)}if(!matching.length)list.append(el("p","No matching scenarios.","muted"));}
 $("catalog-search").oninput=renderCatalog;$("catalog-agent").onchange=renderCatalog;
-api("/api/cases").then(rows=>{scenarioCatalog=rows;renderCatalog()}).catch(()=>{$("catalog-count").textContent="Scenario library unavailable."});
+async function refreshLab(){await loadOrders(true);try{scenarioCatalog=await api("/api/cases");renderCatalog()}catch(e){$("catalog-count").textContent="Unlock employee workspace."}}
+refreshLab();
 
 async function refreshStorage(){
  const d=await api("/api/storage");

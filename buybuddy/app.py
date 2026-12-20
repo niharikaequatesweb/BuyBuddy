@@ -4,7 +4,7 @@ import hmac
 import os
 from pathlib import Path
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Header, Query
+from fastapi import FastAPI, HTTPException, Header, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ConfigDict
@@ -16,6 +16,7 @@ from .engine import Engine
 from .llm import investigate
 from .snapshots import MekoArtifacts, SnapshotManager, SnapshotError
 from .database import is_postgres
+from .customer import GuestSessions, SAMPLE_CASES, REFS, safe_result
 
 ROOT=Path(__file__).resolve().parent.parent
 load_dotenv(ROOT/".env")
@@ -105,8 +106,11 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
     def protect(token):
         if requires_token() and not authorized(token):
             raise HTTPException(403,"Employee reviewer token is required.")
+    guests=GuestSessions(os.getenv("GUEST_SIGNING_KEY") or os.getenv("REVIEW_TOKEN"))
     @app.get("/")
     def index():return FileResponse(ROOT/"static/index.html")
+    @app.get("/employee")
+    def employee():return FileResponse(ROOT/"static/employee.html")
     @app.get("/api/config")
     def config():
         return {"memory_mode":provider.mode,"llm_configured":bool(os.getenv("LLM_API_KEY")),
@@ -124,16 +128,19 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         return {**memory_status,"llm_status":status,"llm_diagnostic":result.get("diagnostic"),
                 "message":memory_status["message"]+(" LLM response verified." if status=="ok" else " LLM verification failed: "+result.get("diagnostic",status)+".")}
     @app.get("/api/cases")
-    def cases():
+    def cases(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
         return [{"id":c.id,"issue":c.issue,"agent":c.agent, **TECH_METADATA.get(c.id,{"title":c.issue.replace("_"," ").title(),"priority":"standard","variant":"example","example":c.issue.replace("_"," ")})} for c in CASES.values()]
     @app.get("/api/products")
     def products():
         return engine.operational.catalog()
     @app.get("/api/operations/counts")
-    def operational_counts():
+    def operational_counts(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
         return engine.operational.counts()
     @app.get("/api/orders")
-    def orders(q:str=Query(default="",max_length=40),limit:int=Query(default=20,ge=1,le=50),offset:int=Query(default=0,ge=0,le=100000)):
+    def orders(q:str=Query(default="",max_length=40),limit:int=Query(default=20,ge=1,le=50),offset:int=Query(default=0,ge=0,le=100000),x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
         return engine.operational.order_list(q,limit,offset)
     @app.post("/api/checkout/simulate")
     async def simulate_checkout(payload:CheckoutInput,x_review_token:str|None=Header(default=None)):
@@ -145,11 +152,69 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
             raise HTTPException(400,str(exc)) from None
     @app.post("/api/chat")
     async def chat(payload:ChatInput,x_review_token:str|None=Header(default=None)):
-        if provider.mode=="meko" or os.getenv("LLM_API_KEY","").strip(): protect(x_review_token)
+        protect(x_review_token)
         result=await durable_write(lambda: engine.chat(payload.message,payload.category,payload.active_case,payload.active_ticket))
         if payload.customer_view or (requires_token() and not authorized(x_review_token)):
             return {k:v for k,v in result.items() if k in {"kind","ticket_id","case_id","path","reply","human_required","followup","synthetic","feedback_recorded","backup"}}
         return result
+    class GuestCheckout(CheckoutInput):
+        outcome: Literal["normal","payment_issue"]="normal"
+    class GuestChat(BaseModel):
+        model_config=ConfigDict(extra="forbid")
+        message: str=Field(min_length=1,max_length=500)
+        checkout_id: str|None=Field(default=None,max_length=24)
+        ticket_id: str|None=Field(default=None,max_length=12)
+    @app.post("/api/customer/session")
+    def guest_session(request:Request,response:Response):
+        guests.issue(request,response,request.url.scheme=="https" or os.getenv("RENDER")=="true")
+        return {"role":"guest","synthetic":True}
+    @app.get("/api/customer/orders")
+    def guest_orders(request:Request):
+        identity=guests.require(request)
+        rows=engine.operational.customer_orders(identity,SAMPLE_CASES)
+        return {"orders":[r for r in rows if not r["sample"]],"samples":[r for r in rows if r["sample"]]}
+    @app.get("/api/customer/history")
+    def guest_history(request:Request):
+        identity=guests.require(request)
+        rows=[safe_result(r) for r in store.investigations() if r.get("customer_session")==identity]
+        return {"conversations":rows[:10]}
+    @app.post("/api/customer/checkout")
+    async def guest_checkout(payload:GuestCheckout,request:Request):
+        identity=guests.require(request)
+        guests.consume(identity,snapshots)
+        try:
+            issue="existing_order" if payload.outcome=="normal" else "payment_order_mismatch"
+            async def run():
+                guests.ensure_capacity(snapshots)
+                return await asyncio.to_thread(engine.operational.simulate,[i.model_dump() for i in payload.items],identity,issue)
+            result=await durable_write(run)
+            return {k:result[k] for k in ("checkout_id","amount","currency","order_id","synthetic","backup") if k in result}
+        except ValueError as exc:
+            raise HTTPException(400,str(exc)) from None
+    @app.post("/api/customer/chat")
+    async def guest_chat(payload:GuestChat,request:Request):
+        identity=guests.require(request)
+        if not payload.checkout_id:
+            return {"kind":"select_order","reply":"I can help with payments, deliveries, refunds or checkout problems. Choose the relevant purchase below. If no order was created, choose the payment issue example."}
+        rows=engine.operational.customer_orders(identity,SAMPLE_CASES)
+        record=next((r for r in rows if r["checkout_id"]==payload.checkout_id),None)
+        if not record:raise HTTPException(404,"This purchase is not available in your demo session.")
+        ref=record["checkout_id"]
+        if any(m.upper()!=ref for m in REFS.findall(payload.message)):
+            raise HTTPException(400,"Please select one purchase at a time.")
+        message=REFS.sub("",payload.message).strip() or "Check this purchase"
+        if payload.ticket_id:
+            previous=store.read_investigation(payload.ticket_id)
+            if not previous or previous.get("customer_session")!=identity or previous["case_id"]!=ref:
+                raise HTTPException(404,"This conversation is not available in your demo session.")
+        guests.consume(identity,snapshots)
+        async def run():
+            guests.ensure_capacity(snapshots)
+            # Explicit scoped reference for initial investigation; follow-ups retain context.
+            result=await engine.chat(message if payload.ticket_id else message+" "+ref,active_case=ref if payload.ticket_id else None,
+                                     active_ticket=payload.ticket_id,customer_session=identity)
+            return result
+        return safe_result(await durable_write(run))
     @app.post("/api/review/{ticket_id}")
     async def review(ticket_id:str,payload:ReviewInput,x_review_token:str|None=Header(default=None)):
         protect(x_review_token)

@@ -3,7 +3,8 @@ import json
 import os
 import re
 import sys
-from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPCookieProcessor
+from http.cookiejar import CookieJar
 from urllib.error import HTTPError
 from pathlib import Path
 import time
@@ -34,6 +35,58 @@ def main():
     cfg=request("GET","/api/config")
     check(cfg.get("memory_mode")=="meko" and cfg.get("llm_configured") is True and cfg.get("snapshot_enabled") is True and cfg.get("operational_backend")=="sqlite","Live configuration mismatch")
     print("PASS: live Meko mode, LLM configuration, SQLite and snapshots enabled.")
+    if mode in ("verify-customer","verify-customer-restored"):
+        if mode=="verify-customer-restored":
+            ref,tid=lines[1:3]
+            check(bool(re.fullmatch(r"CHK-[A-F0-9]{12}",ref)) and bool(re.fullmatch(r"[a-f0-9]{12}",tid)),"Invalid recovery references")
+            check(request("GET","/api/storage").get("restored") is True,"Startup restore not confirmed")
+            data=request("GET","/api/orders?q="+ref)
+            check(data.get("total")==1 and data["records"][0]["amount"]==2499,"Guest checkout missing after restore")
+            ticket=next((x for x in request("GET","/api/investigations") if x["ticket_id"]==tid),{})
+            check(ticket.get("customer_session") and ticket.get("customer_feedback"),"Guest ticket or feedback missing after restore")
+            print("PASS: live redeploy recovered guest-owned checkout and support feedback.")
+            return
+        def guest():
+            jar=CookieJar();opener=build_opener(NoRedirect(),HTTPCookieProcessor(jar))
+            def call(method,path,body=None,expected=200):
+                req=Request(BASE+path,method=method,headers={"Content-Type":"application/json","User-Agent":"BuyBuddy-guest-check/1.0"},data=json.dumps(body).encode() if body is not None else None)
+                try:
+                    with opener.open(req,timeout=85) as resp:
+                        check(resp.status==expected,"Unexpected guest response")
+                        return json.loads(resp.read())
+                except HTTPError as e:
+                    check(e.code==expected,"Unexpected guest HTTP "+str(e.code))
+                    return {}
+            check(call("POST","/api/customer/session").get("role")=="guest","Guest session unavailable")
+            check(any(c.secure and c.has_nonstandard_attr("HttpOnly") for c in jar),"Secure guest cookie not observed")
+            return call
+        a,b=guest(),guest()
+        a("GET","/api/investigations",expected=403)
+        a("GET","/api/orders",expected=403)
+        a("POST","/api/chat",{"message":"BB-1001"},expected=403)
+        print("PASS: guest cannot access employee operations; no reviewer token required for guest session.")
+        cart=a("POST","/api/customer/checkout",{"items":[{"product_id":"P-001","quantity":1}],"outcome":"payment_issue"})
+        ref=cart.get("checkout_id","")
+        check(re.fullmatch(r"CHK-[A-F0-9]{12}",ref) and cart.get("backup",{}).get("state")=="verified","Guest checkout backup not verified")
+        check(any(r["checkout_id"]==ref for r in a("GET","/api/customer/orders")["orders"]),"Guest checkout missing")
+        check(all(r["checkout_id"]!=ref for r in b("GET","/api/customer/orders")["orders"]),"Cross-guest order exposure")
+        b("POST","/api/customer/chat",{"message":"check my order","checkout_id":ref},expected=404)
+        print("PASS: guest checkout immediately backed up; order scoped to its owner.")
+        result=a("POST","/api/customer/chat",{"message":"Payment deducted but no order","checkout_id":ref})
+        tid=result.get("ticket_id","")
+        check(bool(re.fullmatch(r"[a-f0-9]{12}",tid)) and result.get("saved") is True and "don't pay again" in result.get("reply",""),"Guest support response not verified")
+        check(not any(k in result for k in ("events","memory","operational","metrics","customer_session")),"Internal fields leaked")
+        row=next((r for r in request("GET","/api/investigations") if r["ticket_id"]==tid),{})
+        check(row.get("path")=="memory" and row.get("metrics",{}).get("tokens")==0,"Live guest Meko reuse not verified")
+        print("PASS: guest chatbot used live Meko memory and returned only customer-facing details.")
+        feedback=a("POST","/api/customer/chat",{"message":"not helpful, human please","checkout_id":ref,"ticket_id":tid})
+        check(feedback.get("feedback_recorded") is True and feedback.get("saved") is True,"Guest feedback not verified")
+        check(any(r["ticket_id"]==tid for r in a("GET","/api/customer/history")["conversations"]),"Guest history missing")
+        check(not b("GET","/api/customer/history")["conversations"],"Guest histories not isolated")
+        print("PASS: customer handoff and conversation history persisted; separate guest cannot read them.")
+        print("Synthetic checkout reference: "+ref)
+        print("Synthetic ticket reference: "+tid)
+        return
     if mode in ("verify-immediate","verify-immediate-restored"):
         check(cfg.get("immediate_backups") is True,"Immediate backup mode not active")
         if mode=="verify-immediate-restored":
