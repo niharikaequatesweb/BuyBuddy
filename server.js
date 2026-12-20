@@ -1,178 +1,89 @@
 require("dotenv").config();
-
 const express = require("express");
 const { Pool } = require("pg");
 const path = require("path");
-
-const app = express();
-const PORT = process.env.PORT || 10000;
-
-app.use(express.json());
-app.use(express.static(path.join(__dirname, "public")));
-
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined
-});
-
-const schema = `
-CREATE TABLE IF NOT EXISTS orders (
-  id SERIAL PRIMARY KEY,
-  customer_name TEXT NOT NULL,
-  email TEXT NOT NULL,
-  item_name TEXT NOT NULL,
-  quantity INTEGER NOT NULL CHECK (quantity > 0),
-  unit_price NUMERIC(10,2) NOT NULL CHECK (unit_price >= 0),
-  shipping_fee NUMERIC(10,2) NOT NULL DEFAULT 0,
-  total NUMERIC(10,2) NOT NULL,
-  status TEXT NOT NULL DEFAULT 'PLACED',
-  tracking_number TEXT,
-  carrier TEXT,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  shipped_at TIMESTAMPTZ,
-  delivered_at TIMESTAMPTZ,
-  delay_alert TEXT,
-  return_requested_at TIMESTAMPTZ,
-  return_tag TEXT,
-  return_reason TEXT,
-  inspection_status TEXT,
-  refund_status TEXT,
-  refund_amount NUMERIC(10,2)
-);
-`;
-
-async function initDb() {
-  await pool.query(schema);
-}
-
-const asyncRoute = fn => (req, res, next) =>
-  Promise.resolve(fn(req, res, next)).catch(next);
-
-const makeTracking = () => "BB" + Math.random().toString(36).slice(2, 10).toUpperCase();
-
-app.get("/api/health", asyncRoute(async (_req, res) => {
-  await pool.query("SELECT 1");
-  res.json({ ok: true, service: "BuyBuddy API", database: "connected" });
-}));
-
-app.get("/api/orders", asyncRoute(async (_req, res) => {
-  const result = await pool.query("SELECT * FROM orders ORDER BY created_at DESC");
-  res.json(result.rows);
-}));
-
-app.post("/api/orders", asyncRoute(async (req, res) => {
-  const { customerName, email, itemName, quantity, unitPrice, shippingFee = 0 } = req.body;
-  if (!customerName || !email || !itemName) {
-    return res.status(400).json({ error: "Customer name, email and item name are required." });
-  }
-  const qty = Number(quantity);
-  const price = Number(unitPrice);
-  const shipping = Number(shippingFee);
-  if (!Number.isInteger(qty) || qty < 1 || !Number.isFinite(price) || price < 0 ||
-      !Number.isFinite(shipping) || shipping < 0) {
-    return res.status(400).json({ error: "Enter a valid quantity, item price and shipping fee." });
-  }
-  const total = qty * price + shipping;
-  const result = await pool.query(
-    `INSERT INTO orders (customer_name,email,item_name,quantity,unit_price,shipping_fee,total)
-     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-    [customerName.trim(), email.trim(), itemName.trim(), qty, price, shipping, total]
-  );
-  res.status(201).json(result.rows[0]);
-}));
-
-app.post("/api/orders/:id/pack", asyncRoute(async (req, res) => {
-  const result = await pool.query(
-    `UPDATE orders SET status='PACKED' WHERE id=$1 AND status='PLACED' RETURNING *`,
-    [req.params.id]
-  );
-  if (!result.rowCount) return res.status(409).json({ error: "Only placed orders can be packed." });
-  res.json(result.rows[0]);
-}));
-
-app.post("/api/orders/:id/ship", asyncRoute(async (req, res) => {
-  const tracking = makeTracking();
-  const result = await pool.query(
-    `UPDATE orders SET status='SHIPPED', tracking_number=$2, carrier='BuyBuddy Demo Logistics',
-     shipped_at=NOW(), delay_alert=NULL WHERE id=$1 AND status='PACKED' RETURNING *`,
-    [req.params.id, tracking]
-  );
-  if (!result.rowCount) return res.status(409).json({ error: "Pack the order before shipping it." });
-  res.json(result.rows[0]);
-}));
-
-app.post("/api/orders/:id/deliver", asyncRoute(async (req, res) => {
-  const result = await pool.query(
-    `UPDATE orders SET status='DELIVERED', delivered_at=NOW(), delay_alert=NULL
-     WHERE id=$1 AND status='SHIPPED' RETURNING *`,
-    [req.params.id]
-  );
-  if (!result.rowCount) return res.status(409).json({ error: "Only shipped orders can be marked delivered." });
-  res.json(result.rows[0]);
-}));
-
-app.post("/api/orders/:id/delay-alert", asyncRoute(async (req, res) => {
-  const message = "Delivery delay reported. Customer notification is ready for review.";
-  const result = await pool.query(
-    `UPDATE orders SET delay_alert=$2 WHERE id=$1 AND status IN ('SHIPPED','PACKED') RETURNING *`,
-    [req.params.id, message]
-  );
-  if (!result.rowCount) return res.status(409).json({ error: "Delay alerts are available for packed or shipped orders." });
-  res.json(result.rows[0]);
-}));
-
-app.post("/api/orders/:id/return", asyncRoute(async (req, res) => {
-  const { reason } = req.body;
-  const result = await pool.query(
-    `UPDATE orders SET status='RETURN_REQUESTED', return_requested_at=NOW(),
-     return_tag='BB-RETURN-' || id::text, return_reason=$2
-     WHERE id=$1 AND status='DELIVERED'
-       AND delivered_at >= NOW() - INTERVAL '7 days'
-     RETURNING *`,
-    [req.params.id, (reason || "Customer requested a return").trim()]
-  );
-  if (!result.rowCount) return res.status(409).json({ error: "Returns are accepted only within 7 days after delivery." });
-  res.json(result.rows[0]);
-}));
-
-app.post("/api/orders/:id/inspect", asyncRoute(async (req, res) => {
-  const { result: inspection } = req.body;
-  if (!["APPROVED", "REJECTED"].includes(inspection)) {
-    return res.status(400).json({ error: "Inspection result must be APPROVED or REJECTED." });
-  }
-  const status = inspection === "APPROVED" ? "RETURN_APPROVED" : "RETURN_REJECTED";
-  const result = await pool.query(
-    `UPDATE orders SET inspection_status=$2, status=$3
-     WHERE id=$1 AND status='RETURN_REQUESTED' RETURNING *`,
-    [req.params.id, inspection, status]
-  );
-  if (!result.rowCount) return res.status(409).json({ error: "Only requested returns can be inspected." });
-  res.json(result.rows[0]);
-}));
-
-app.post("/api/orders/:id/refund", asyncRoute(async (req, res) => {
-  const result = await pool.query(
-    `UPDATE orders SET refund_status='REFUNDED', refund_amount=total, status='REFUNDED'
-     WHERE id=$1 AND status='RETURN_APPROVED' AND inspection_status='APPROVED'
-     RETURNING *`,
-    [req.params.id]
-  );
-  if (!result.rowCount) return res.status(409).json({ error: "Refund requires an approved return inspection." });
-  res.json(result.rows[0]);
-}));
-
 const { registerLogisticsRoutes } = require("./logistics-agent");
-registerLogisticsRoutes(app, pool);
 
-app.use("/api", (_req, res) => res.status(404).json({ error: "API endpoint not found." }));
-app.use((err, _req, res, _next) => {
-  console.error(err);
-  res.status(500).json({ error: "Server error. Check the Render logs for details." });
-});
+if (!process.env.DATABASE_URL) throw new Error("Set DATABASE_URL to the existing BuyBuddy operational PostgreSQL database.");
+const app=express(), PORT=process.env.PORT||10000;
+const pool=new Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.DATABASE_SSL==="true"?{rejectUnauthorized:false}:undefined});
+app.use(express.json()); app.use(express.static(path.join(__dirname,"public")));
+const route=fn=>(req,res,next)=>Promise.resolve(fn(req,res,next)).catch(next);
 
-initDb()
-  .then(() => app.listen(PORT, () => console.log(`BuyBuddy running on port ${PORT}`)))
-  .catch(err => {
-    console.error("Database initialization failed:", err);
-    process.exit(1);
-  });
+async function initDb(){
+  // Additive table only: never create or replace BuyBuddy's orders table.
+  await pool.query(`CREATE TABLE IF NOT EXISTS logistics_order_meta(
+    order_id TEXT PRIMARY KEY REFERENCES orders(order_id) ON DELETE CASCADE,
+    tracking_number TEXT UNIQUE, delay_alert TEXT, return_requested_at TIMESTAMPTZ,
+    return_tag TEXT, return_reason TEXT, inspection_status TEXT,
+    refund_demo_status TEXT, refund_demo_amount INTEGER
+  )`);
+}
+const orderSelect=`
+ SELECT o.order_id AS id,o.status AS order_status,
+   COALESCE(s.status,o.status) AS status,c.amount AS total,
+   COALESCE(string_agg(p.name || ' × ' || oi.quantity, ', ' ORDER BY p.name),'BuyBuddy order') AS item_name,
+   COALESCE(sum(oi.quantity),0)::int AS quantity,
+   COALESCE(sum(oi.unit_price*oi.quantity),c.amount)::numeric AS unit_price,
+   'Existing BuyBuddy customer'::text AS customer_name,
+   ''::text AS email,0::numeric AS shipping_fee,
+   m.tracking_number,s.carrier,m.delay_alert,m.return_tag,m.return_reason,m.inspection_status,
+   m.refund_demo_status AS refund_status,m.refund_demo_amount AS refund_amount,
+   o.created_at,s.estimated_date
+ FROM orders o JOIN checkouts c USING(checkout_id)
+ LEFT JOIN order_items oi USING(order_id) LEFT JOIN products p USING(product_id)
+ LEFT JOIN shipments s USING(order_id) LEFT JOIN logistics_order_meta m USING(order_id)
+ GROUP BY o.order_id,o.status,c.amount,s.status,s.carrier,s.estimated_date,m.order_id,m.tracking_number,m.delay_alert,m.return_tag,m.return_reason,m.inspection_status,m.refund_demo_status,m.refund_demo_amount
+ ORDER BY o.created_at DESC`;
+app.get("/api/health",route(async(_req,res)=>{
+ const r=await pool.query("SELECT to_regclass('public.orders') orders,to_regclass('public.shipments') shipments,to_regclass('public.checkouts') checkouts");
+ if(!r.rows[0].orders||!r.rows[0].shipments||!r.rows[0].checkouts)return res.status(503).json({ok:false,error:"BuyBuddy operational tables not found"});
+ res.json({ok:true,service:"BuyBuddy Logistics Agent",database:"existing BuyBuddy operational database"});
+}));
+app.get("/api/orders",route(async(_req,res)=>{const r=await pool.query(orderSelect);res.json(r.rows)}));
+app.post("/api/orders",(_req,res)=>res.status(410).json({error:"Orders must be created through BuyBuddy checkout so the existing customer, payment and order records stay linked."}));
+app.post("/api/orders/:id/pack",route(async(req,res)=>{
+ const r=await pool.query("UPDATE shipments SET status='PACKED',reason='NONE' WHERE order_id=$1 AND status='NOT_DISPATCHED' RETURNING *",[req.params.id]);
+ if(!r.rowCount)return res.status(409).json({error:"Only a NOT_DISPATCHED shipment can be packed."});
+ await pool.query("INSERT INTO logistics_order_meta(order_id) VALUES($1) ON CONFLICT DO NOTHING",[req.params.id]);res.json(r.rows[0]);
+}));
+app.post("/api/orders/:id/ship",route(async(req,res)=>{
+ const tracking="BB"+Math.random().toString(36).slice(2,10).toUpperCase();
+ const r=await pool.query("UPDATE shipments SET status='IN_TRANSIT',carrier='BuyBuddy Demo Logistics',reason='SIMULATED' WHERE order_id=$1 AND status='PACKED' RETURNING *",[req.params.id]);
+ if(!r.rowCount)return res.status(409).json({error:"Pack the shipment before dispatch."});
+ await pool.query("INSERT INTO logistics_order_meta(order_id,tracking_number) VALUES($1,$2) ON CONFLICT(order_id) DO UPDATE SET tracking_number=EXCLUDED.tracking_number",[req.params.id,tracking]);
+ await pool.query("INSERT INTO shipment_events(event_id,shipment_id,status,event_at) VALUES($1,$2,'IN_TRANSIT',NOW()::text)",[r.rows[0].shipment_id+"-"+Date.now(),r.rows[0].shipment_id]);
+ res.json({...r.rows[0],tracking_number:tracking});
+}));
+app.post("/api/orders/:id/deliver",route(async(req,res)=>{
+ const r=await pool.query("UPDATE shipments SET status='DELIVERED',reason='SIMULATED' WHERE order_id=$1 AND status='IN_TRANSIT' RETURNING *",[req.params.id]);
+ if(!r.rowCount)return res.status(409).json({error:"Only an IN_TRANSIT shipment can be marked delivered."});
+ await pool.query("INSERT INTO shipment_events(event_id,shipment_id,status,event_at) VALUES($1,$2,'DELIVERED',NOW()::text)",[r.rows[0].shipment_id+"-"+Date.now(),r.rows[0].shipment_id]);res.json(r.rows[0]);
+}));
+app.post("/api/orders/:id/delay-alert",route(async(req,res)=>{
+ await pool.query("INSERT INTO logistics_order_meta(order_id) VALUES($1) ON CONFLICT DO NOTHING",[req.params.id]);
+ const r=await pool.query("UPDATE logistics_order_meta SET delay_alert=$2 WHERE order_id=$1 AND EXISTS(SELECT 1 FROM shipments WHERE order_id=$1 AND status IN ('PACKED','IN_TRANSIT')) RETURNING *",[req.params.id,"Simulated delivery delay. Customer notification prepared for review; not sent."]);
+ if(!r.rowCount)return res.status(409).json({error:"Delay alerts require a packed or in-transit shipment."});res.json(r.rows[0]);
+}));
+app.post("/api/orders/:id/return",route(async(req,res)=>{
+ await pool.query("INSERT INTO logistics_order_meta(order_id) VALUES($1) ON CONFLICT DO NOTHING",[req.params.id]);
+ const r=await pool.query(`UPDATE logistics_order_meta m SET return_requested_at=NOW(),return_tag='BB-RETURN-'||o.order_id,return_reason=$2
+ FROM orders o JOIN shipments s USING(order_id) WHERE m.order_id=o.order_id AND o.order_id=$1 AND s.status='DELIVERED'
+ AND EXISTS(SELECT 1 FROM shipment_events e WHERE e.shipment_id=s.shipment_id AND e.status='DELIVERED' AND e.event_at::timestamptz>=NOW()-INTERVAL '7 days') RETURNING m.*`,[req.params.id,String(req.body.reason||"Customer requested a return")]);
+ if(!r.rowCount)return res.status(409).json({error:"Return requires a delivery event recorded within the last seven days."});res.json(r.rows[0]);
+}));
+app.post("/api/orders/:id/inspect",route(async(req,res)=>{
+ const decision=req.body.result;if(!["APPROVED","REJECTED"].includes(decision))return res.status(400).json({error:"Inspection must be APPROVED or REJECTED."});
+ const r=await pool.query("UPDATE logistics_order_meta SET inspection_status=$2 WHERE order_id=$1 AND return_requested_at IS NOT NULL RETURNING *",[req.params.id,decision]);
+ if(!r.rowCount)return res.status(409).json({error:"Only a requested return can be inspected."});res.json(r.rows[0]);
+}));
+app.post("/api/orders/:id/refund",route(async(req,res)=>{
+ const r=await pool.query(`UPDATE logistics_order_meta m SET refund_demo_status='DEMO_REFUND_RECORDED',refund_demo_amount=c.amount
+ FROM orders o JOIN checkouts c USING(checkout_id) WHERE m.order_id=o.order_id AND o.order_id=$1 AND m.inspection_status='APPROVED' RETURNING m.*`,[req.params.id]);
+ if(!r.rowCount)return res.status(409).json({error:"An approved return inspection is required."});
+ res.json({...r.rows[0],note:"Demo record only. No money was transferred."});
+}));
+registerLogisticsRoutes(app,pool);
+app.use("/api",(_req,res)=>res.status(404).json({error:"API endpoint not found."}));
+app.use((err,_req,res,_next)=>{console.error(err);res.status(500).json({error:"Server error. Check Render logs."})});
+initDb().then(()=>app.listen(PORT,()=>console.log("BuyBuddy Logistics Agent on "+PORT))).catch(e=>{console.error(e);process.exit(1)});
