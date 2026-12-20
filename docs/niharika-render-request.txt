@@ -1,2 +1,2 @@
-verify
-Check actual Meko and Groq, cross-agent reuse, synthetic checkout and verified snapshot on deployed Render app.
+verify-restored
+CHK-93B717377DFB
