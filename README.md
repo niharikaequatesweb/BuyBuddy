@@ -1,47 +1,25 @@
-we are going to make a project related to the online shopping .
-# we need 3 agents here -
-1 agent is for finance 
-2 agent is for logistics
-3 agent is for technical 
-now the project is related to ecommerce project having the 1 agent finance working like Payments, pricing, refunds, and costs
-2 agent logistics for the Shipping, delivery, inventory, and order tracking notes
-3  agent technical related to the Stack, database schema, APIs, and bugs
+# BuyBuddy Logistics Agent
+This Node service uses the **existing BuyBuddy operational PostgreSQL database**. It does not create a second database and never creates/replaces the core `orders` table.
 
-## Logistics Agent (simulation mode)
+## Existing schema used
+- `orders(order_id, checkout_id, status, created_at)`
+- `checkouts(checkout_id, customer_id, amount, ...)`
+- `order_items(order_id, product_id, quantity, unit_price)`
+- `products(product_id, name, ...)`
+- `shipments(shipment_id, order_id, carrier, status, estimated_date, reason)`
+- `shipment_events(event_id, shipment_id, status, event_at)`
 
-The Logistics Agent is integrated into the existing Express application and uses the same PostgreSQL `orders` table. It does not replace the Finance or Technical agent areas.
+The service creates only an additive `logistics_order_meta` table, keyed to the existing `orders.order_id`, for tracking numbers, delay notes, return tags, inspection outcomes and demo refund records. Existing order/payment/checkout rows are not dropped or recreated.
 
-### Included features
-- Logistics dashboard metrics: total orders, awaiting dispatch, in transit, delivered, delayed, pending returns, approved inspections and refunds.
-- Agent endpoint for order status, packing, simulated dispatch, delivery updates, delay alerts, summary and return-policy questions.
-- Tracking lookup using generated `BB...` tracking numbers.
-- Existing order lifecycle endpoints for seven-day returns, inspection and demo refund processing.
-- Responsive Logistics Operations panel on the existing home page.
+## Important workflow
+Orders are created through BuyBuddy checkout. The logistics page reads those orders and controls their shipment records. Packing, dispatch and delivery are simulated. Return requests require a recorded delivery event within seven days. Refunds are only demo records after approved inspection; no money is moved and no payment provider is called.
 
-### Agent examples
-- `help`
-- `show summary`
-- `status of order 1`
-- `pack order 1`
-- `ship order 1`
-- `delay alert for order 1`
-- `mark order 1 delivered`
-- `explain the seven-day return policy`
+## Deploy on Render
+1. Deploy branch `feat/logistics-agent` as a Node web service.
+2. Build command: `npm install`; start command: `npm start`.
+3. Set `DATABASE_URL` to the **same existing operational database connection string** used by the BuyBuddy application.
+4. Set `DATABASE_SSL=true` if the database requires TLS (typical for hosted PostgreSQL).
+5. Do not create or attach a new Render PostgreSQL database.
+6. After deploy, open `/api/health`. It should report the existing operational database.
 
-### API endpoints
-- `GET /api/logistics/summary`
-- `GET /api/logistics/tracking/:trackingNumber`
-- `POST /api/logistics/agent` with JSON body `{"message":"status of order 1"}`
-
-### Run locally
-1. Install Node.js 20 or newer and PostgreSQL.
-2. Run `npm install`.
-3. Create a PostgreSQL database and set `DATABASE_URL`.
-4. Set `DATABASE_SSL=false` for a local database.
-5. Run `npm start` and open `http://localhost:10000`.
-
-### Render deployment
-The connected Render web service is configured to deploy branch `feat/logistics-agent` on each commit. Configure `DATABASE_URL` to the existing PostgreSQL connection string and set `DATABASE_SSL=true` only if the database provider requires TLS. Keep the existing database and existing tables; the Logistics Agent reads and updates the current `orders` table. Check `/api/health` after deployment.
-
-### Demo safety
-Courier tracking, delivery events, customer notifications and refunds are simulated. No real courier, email/SMS, payment gateway or refund provider is called. Refund actions should remain demo-only unless a separate authorized payment integration and approval process is implemented.
+Do not point this service at an unrelated database: it expects the BuyBuddy operational tables listed above.
