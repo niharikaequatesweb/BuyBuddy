@@ -23,7 +23,7 @@ jobs:
         name: Validate requested operation
         run: |
           mode=$(head -n 1 docs/niharika-render-request.txt)
-          case "$mode" in sync|verify|verify-restored|verify-immediate|verify-immediate-restored|verify-customer|verify-customer-restored|verify-repair|verify-support-actions) ;;
+          case "$mode" in sync|verify|verify-restored|verify-immediate|verify-immediate-restored|verify-customer|verify-customer-restored|verify-repair|verify-support-actions|verify-support-isolated) ;;
           *) exit 1;; esac
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - name: Direct protected secret synchronization
@@ -40,3 +40,21 @@ jobs:
         env:
           REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
         run: python3 scripts/verify_render_meko.py
+
+      - name: Install isolated support test dependencies
+        if: steps.mode.outputs.mode == 'verify-support-isolated'
+        run: python3 -m pip install -r requirements.txt
+      - name: Verify three agents against real Meko and Groq in isolated SQL
+        if: steps.mode.outputs.mode == 'verify-support-isolated'
+        env:
+          MEMORY_MODE: meko
+          MEKO_SNAPSHOT_ENABLED: "false"
+          STATE_DB: /tmp/buybuddy-isolated-bootstrap.sqlite
+          MEKO_URL: https://mcp.mekodata.ai/mcp
+          LLM_BASE_URL: https://api.groq.com/openai/v1
+          LLM_MODEL: openai/gpt-oss-120b
+          MEKO_API_KEY: ${{ secrets.MEKO_API_KEY }}
+          MEKO_DATAPACK_ID: ${{ secrets.MEKO_DATAPACK_ID }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
+        run: python3 -m scripts.verify_support_isolated

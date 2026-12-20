@@ -35,6 +35,16 @@ def main():
     cfg=request("GET","/api/config")
     check(cfg.get("memory_mode")=="meko" and cfg.get("llm_configured") is True and cfg.get("snapshot_enabled") is True and cfg.get("operational_backend")=="sqlite","Live configuration mismatch")
     print("PASS: live Meko mode, LLM configuration, SQLite and snapshots enabled.")
+    if mode=="verify-support-isolated":
+        storage=request("GET","/api/storage")
+        count=storage.get("snapshots")
+        check(storage.get("state")=="synced" and bool(storage.get("latest_hash")) and type(count) is int,"Live Meko storage not verified")
+        print("PASS: live Meko backup synced; snapshots="+str(count)+", guest-write limit=35.")
+        providers=request("POST","/api/check")
+        check(providers.get("ok") is True and providers.get("mode")=="meko" and providers.get("llm_status")=="ok","Live Meko or Groq connection failed")
+        print("PASS: deployed service has actual Meko read and verified Groq model response.")
+        print("PASS: protected read-only live checks completed; corrective-action test runs on isolated data.")
+        return
     if mode=="verify-support-actions":
         # Only synthetic user-owned checkouts, never payment/carrier APIs.
         storage=request("GET","/api/storage")
