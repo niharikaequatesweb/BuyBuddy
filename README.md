@@ -323,7 +323,7 @@ for immediate navigation to the employee page, where it is removed from session
 storage. These are demonstration accounts, not production identity management.
 
 **Working repair walkthrough:** add a product to the bag, open Optional demo
-scenario, tick the missing-order simulation and place the demo order. Click
+scenario, choose the missing-order simulation and place the demo order. Click
 Restore my order in chat. The assistant searches memory first, checks payment,
 order, line items and reconciliation, then atomically creates the missing
 synthetic order and shipment booking, without adding any payment. My Orders
@@ -342,3 +342,32 @@ and measured model tokens. New account/repair tables are included in SQLite
 snapshots; previous snapshot schemas are accepted and upgraded on startup.
 Keep the private signing secrets stable. Demo account registration and repairs
 consume the same bounded free snapshot budget.
+
+
+### Corrective support actions across all three agents
+
+Open the shopping bag, expand **Optional demo scenario**, and choose one of the
+four supported simulated problems. Explain the issue in your own words in chat
+or select the suggested action. The assistant identifies the purchase, searches
+Meko first, validates current operational evidence, then performs a strictly
+scoped, authorized action:
+
+| Agent | Demo issue | Verified corrective action |
+|---|---|---|
+| Finance | Refund pending | Match the confirmed mock gateway settlement and reconcile the refund ledger; no second refund |
+| Logistics | Paid order stuck before dispatch | Release the explicitly approved warehouse hold and record carrier tracking and estimated delivery; not a delivery confirmation |
+| Technical | Checkout 502 | Refresh the authorized simulated promo cache and verify a healthy service; retry only after customer confirmation, with one simulated payment |
+| Finance / Technical | Payment captured, no order | Restore the missing order using the existing captured payment |
+
+These are real database mutations in a fictional shop, not integrations with
+real payment gateways, delivery carriers or production services. Sample
+purchases stay read-only; missing authority, inconsistent evidence, stock
+shortages, charge disputes and unconfirmed settlements go to human review.
+Follow-up questions reuse the current purchase and investigation without
+another model call or snapshot. New investigations use the bounded LLM
+decision on a Meko miss; approved learnings can skip model calls. Employee
+approval remains a single **Approve & share** step, with current receipt
+revalidation and optional edits. The protected Render verification checks each
+agent against actual Meko and Groq, current scoped customer records, follow-ups
+and verified backups, without automatically approving learning or exceeding
+the free demo snapshot budget.

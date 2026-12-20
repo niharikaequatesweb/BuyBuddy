@@ -63,8 +63,11 @@ class CustomerTests(unittest.TestCase):
         forged=TestClient(self.app)
         forged.cookies.set(COOKIE,token[:-1]+("0" if token[-1]!="0" else "1"),path="/api/customer")
         self.assertEqual(forged.get("/api/customer/orders").status_code,401)
-        for _ in range(5):self.assertEqual(self.chat(self.a,order["checkout_id"]).status_code,200)
-        self.assertEqual(self.chat(self.a,order["checkout_id"]).status_code,429)
+        # Repeated status questions on a repaired checkout are read-only and do
+        # not spend mutation quota. New purchases still hit the write budget.
+        for _ in range(8):self.assertEqual(self.chat(self.a,order["checkout_id"]).status_code,200)
+        for _ in range(4):self.checkout(self.a)
+        self.assertEqual(self.a.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":1}],"outcome":"normal"}).status_code,429)
     def test_public_pages_and_cookie(self):
         self.assertIn("Good finds",self.a.get("/").text)
         self.assertIn("Employee workspace",self.a.get("/employee").text)

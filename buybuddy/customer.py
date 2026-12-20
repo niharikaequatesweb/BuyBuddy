@@ -117,11 +117,13 @@ def safe_result(result):
             "payment_dispute":"The payment needs a specialist's review. No refund or dispute outcome is confirmed. Never share card details or codes.",
             "checkout_502":"The checkout service failed before an order was created. A specialist can investigate. Please check the payment status before retrying."
         }
-        if not result.get("reported_charge_count") and not result.get("corrective_action") and not (issue=="payment_order_mismatch" and result.get("human_required")):
+        if not result.get("reported_charge_count") and not result.get("corrective_action") and not result.get("action_blocked"):
             reply=customer_copy.get(issue,"I've checked the available purchase records. A support specialist can help with the next step if the issue continues.")
     if result.get("customer_feedback"):fields["feedback_recorded"]=True
     if result.get("corrective_action"):
-        fields["corrective_action"]={"status":"completed","order_id":result["corrective_action"]["order_id"],"type":"restore_paid_order"}
+        r=result["corrective_action"]
+        fields["corrective_action"]={"status":"completed","type":r["action_type"],**{k:r[k] for k in ("order_id","reference","amount","estimated_date","retry_ready") if k in r}}
+    if "retry_ready" in result:fields["retry_ready"]=result["retry_ready"]
     fields["reply"]=reply
     if "backup" in result:
         fields["saved"]=result["backup"]["state"]=="verified"

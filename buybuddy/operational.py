@@ -13,7 +13,8 @@ FEATURED=[('P-001','AeroRun Sneakers','Lightweight running shoes',2499,1),
           ('P-003','Orbit Smartwatch','Activity and time tracking',3799,1),
           ('P-004','Slate Backpack','Everyday travel bag',1899,1)]
 TABLES=('customers','products','inventory','checkouts','checkout_items','orders','order_items','payments','refunds','shipments','shipment_events','technical_logs','webhook_events','support_tickets')
-TODAY='2026-12-01' # fixed reference date for deterministic historical seed only
+STORE_SCENARIOS={"existing_order":"BB-1003","payment_order_mismatch":"BB-1001","refund_pending":"BB-4001","paid_order_unshipped":"BB-7002","checkout_502":"BB-8007"}
+TODAY='2026-12-01'  # fixed reference date for deterministic historical seed only
 
 class OperationalDB:
     def __init__(self,path):
@@ -93,12 +94,20 @@ class OperationalDB:
         }.get(issue,{'service':'checkout','http_status':504 if issue=='webhook_order_sync' else 200,'endpoint':'/api/orders'})
         fields=['log_id','checkout_id',*facts]
         db.execute('INSERT INTO technical_logs ('+','.join(fields)+') VALUES ('+','.join('?' for _ in fields)+')',('LOG-'+ref[4:],ref,*facts.values()))
+        if source=="store":
+            # Synthetic authoritative events are generated only for explicitly selected demo scenarios.
+            # These are not customer claims or model decisions.
+            event={"refund_pending":("REFUND_SETTLEMENT","CONFIRMED"),
+                   "paid_order_unshipped":("WAREHOUSE_RELEASE","APPROVED"),
+                   "checkout_502":("PROMO_CACHE_REFRESH","APPROVED")}.get(issue)
+            if event:db.execute("INSERT INTO webhook_events VALUES (?,?,?,?)",("AUTH-"+ref[4:],ref,*event))
         if support_id: db.execute('INSERT INTO support_tickets VALUES (?,?,?,?)',(support_id,ref,template_id,source))
     def catalog(self):
         with closing(self.connect(True)) as db:
             return [dict(r) for r in db.execute('SELECT p.product_id,p.name,p.description,p.price,i.available FROM products p JOIN inventory i USING(product_id) ORDER BY product_id')]
     def simulate(self,items,customer_id='C-0001',issue='payment_order_mismatch'):
         # Only cart writes are allowed here. No external payment or inventory changes.
+        if issue not in STORE_SCENARIOS:raise ValueError('Unsupported demo scenario.')
         if not items or len(items)>10: raise ValueError('Choose 1–10 demo products.')
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
@@ -117,9 +126,9 @@ class OperationalDB:
             ref='CHK-'+uuid.uuid4().hex[:12].upper()
             if customer_id.startswith('G-'):
                 db.execute("INSERT INTO customers VALUES (?,?,?) ON CONFLICT(customer_id) DO NOTHING",(customer_id,'Demo guest','ACTIVE'))
-            template='BB-1001' if issue=='payment_order_mismatch' else 'BB-1003'
+            template=STORE_SCENARIOS[issue]
             self.insert_checkout(db,ref,customer_id,lines,issue,'store',ref,template)
-            return {'checkout_id':ref,'amount':sum(q*p for _,q,p in lines),'currency':'INR','synthetic':True,'order_id':None if issue=='payment_order_mismatch' else 'ORD-'+ref[4:]}
+            return {'checkout_id':ref,'amount':sum(q*p for _,q,p in lines),'currency':'INR','synthetic':True,'order_id':None if issue in {'payment_order_mismatch','checkout_502'} else 'ORD-'+ref[4:]}
     def restore_paid_order(self, ref, customer_id, ticket_id):
         """Restore only an owned, synthetic checkout with exactly one verified captured payment.
         This is a fixed, atomic operation; the model never supplies SQL or amounts.
@@ -172,8 +181,8 @@ class OperationalDB:
         """Only the guest's own data plus explicitly allowed fictional sample checkouts."""
         with closing(self.connect(True)) as db:
             sample_sql=" OR (c.source='seed' AND st.support_id IN ("+','.join('?' for _ in samples)+"))" if samples else ""
-            rows=db.execute("""SELECT c.checkout_id,c.amount,c.created_at,c.source,o.order_id,o.status,
-                st.support_id,sh.status shipment_status FROM checkouts c
+            rows=db.execute("""SELECT c.checkout_id,c.amount,c.created_at,c.source,c.reconciliation,o.order_id,o.status,
+                st.support_id,st.template_id,sh.status shipment_status,sh.estimated_date shipment_eta FROM checkouts c
                 LEFT JOIN orders o USING(checkout_id) LEFT JOIN support_tickets st USING(checkout_id)
                 LEFT JOIN shipments sh USING(order_id) WHERE (c.customer_id=?"""+sample_sql+
                 ") ORDER BY c.created_at DESC,c.checkout_id DESC LIMIT 100",(customer_id,*samples)).fetchall()
@@ -185,6 +194,10 @@ class OperationalDB:
                 row["refunds"]=self._rows(db,"SELECT r.status,r.amount,r.settlement FROM refunds r JOIN payments p USING(payment_id) WHERE p.checkout_id=?",ref)
                 row["sample"]=row.pop("source")=="seed"
                 row.pop("support_id",None)
+                template=CASES.get(row.pop("template_id",None))
+                row["issue"]=template.issue if template else "existing_order"
+                row["retry_ready"]=row["issue"]=="checkout_502" and row["reconciliation"]=="READY_TO_RETRY"
+                row.pop("reconciliation",None)
                 result.append(row)
             return result
     def resolve(self,ref):

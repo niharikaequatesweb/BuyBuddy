@@ -19,6 +19,8 @@ from .llm import investigate
 from .snapshots import MekoArtifacts, SnapshotManager, SnapshotError
 from .database import is_postgres
 from .customer import GuestSessions, CustomerAccounts, SAMPLE_CASES, REFS, safe_result
+from .conversation import HUMAN, opening, followup
+from .support_actions import action_reply
 
 ROOT=Path(__file__).resolve().parent.parent
 load_dotenv(ROOT/".env")
@@ -161,7 +163,7 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
             return {k:v for k,v in result.items() if k in {"kind","ticket_id","case_id","path","reply","human_required","followup","synthetic","feedback_recorded","backup"}}
         return result
     class GuestCheckout(CheckoutInput):
-        outcome: Literal["normal","payment_issue"]="normal"
+        outcome: Literal["normal","payment_issue","refund_issue","delivery_issue","technical_issue"]="normal"
     class GuestChat(BaseModel):
         model_config=ConfigDict(extra="forbid")
         message: str=Field(min_length=1,max_length=500)
@@ -215,14 +217,23 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
     @app.get("/api/customer/history")
     def guest_history(request:Request):
         identity=guests.require(request)
-        rows=[safe_result(r) for r in store.investigations() if r.get("customer_session")==identity]
+        rows=[]
+        for row in store.investigations():
+            if row.get("customer_session")!=identity:continue
+            if row.get("corrective_action"):
+                current=engine.actions.receipt(row["case_id"],row["ticket_id"])
+                if current:
+                    row={**row,"corrective_action":current,"reply":action_reply(current)}
+                else:
+                    row={**row,"corrective_action":None,"kind":"followup","human_required":True,"reply":"The earlier corrective action is no longer verified by the current records. A specialist should check the latest status."}
+            rows.append(safe_result(row))
         return {"conversations":rows[:10]}
     @app.post("/api/customer/checkout")
     async def guest_checkout(payload:GuestCheckout,request:Request):
         identity=guests.require(request)
         guests.consume(identity,snapshots)
         try:
-            issue="existing_order" if payload.outcome=="normal" else "payment_order_mismatch"
+            issue={"normal":"existing_order","payment_issue":"payment_order_mismatch","refund_issue":"refund_pending","delivery_issue":"paid_order_unshipped","technical_issue":"checkout_502"}[payload.outcome]
             async def run():
                 guests.ensure_capacity(snapshots)
                 return await asyncio.to_thread(engine.operational.simulate,[i.model_dump() for i in payload.items],identity,issue)
@@ -230,28 +241,61 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
             return {k:result[k] for k in ("checkout_id","amount","currency","order_id","synthetic","backup") if k in result}
         except ValueError as exc:
             raise HTTPException(400,str(exc)) from None
+    class RetryInput(BaseModel):
+        model_config=ConfigDict(extra="forbid")
+        checkout_id:str=Field(min_length=1,max_length=24)
+    @app.post("/api/customer/retry-checkout")
+    async def retry_checkout(payload:RetryInput,request:Request):
+        identity=guests.require(request)
+        rows=engine.operational.customer_orders(identity)
+        if not any(r["checkout_id"]==payload.checkout_id for r in rows):
+            raise HTTPException(404,"This checkout is not available in your account.")
+        guests.consume(identity,snapshots)
+        async def run():
+            guests.ensure_capacity(snapshots)
+            return await asyncio.to_thread(engine.actions.retry_checkout,payload.checkout_id,identity)
+        try:return await durable_write(run)
+        except ValueError as exc:raise HTTPException(409,str(exc)) from None
     @app.post("/api/customer/chat")
     async def guest_chat(payload:GuestChat,request:Request):
         identity=guests.require(request)
         if not payload.checkout_id:
-            return {"kind":"select_order","reply":"I can help with payments, deliveries, refunds or checkout problems. Choose the relevant purchase below. If no order was created, choose the payment issue example."}
+            return {"kind":"select_order","reply":opening(payload.message)}
         rows=engine.operational.customer_orders(identity,SAMPLE_CASES)
         record=next((r for r in rows if r["checkout_id"]==payload.checkout_id),None)
         if not record:raise HTTPException(404,"This purchase is not available in your demo session.")
         ref=record["checkout_id"]
-        if any(m.upper()!=ref for m in REFS.findall(payload.message)):
+        if any(m.upper() not in {ref,record["order_id"]} for m in REFS.findall(payload.message)):
             raise HTTPException(400,"Please select one purchase at a time.")
         message=REFS.sub("",payload.message).strip() or "Check this purchase"
+        previous=None
         if payload.ticket_id:
             previous=store.read_investigation(payload.ticket_id)
             if not previous or previous.get("customer_session")!=identity or previous["case_id"]!=ref:
                 raise HTTPException(404,"This conversation is not available in your demo session.")
+        receipt=engine.actions.receipt(ref) if not record["sample"] else None
+        if receipt and not previous:
+            # Resume the actual action's conversation after reload, without a new case.
+            candidate=store.read_investigation(receipt["ticket_id"])
+            if candidate and candidate.get("customer_session")==identity and candidate["case_id"]==ref:previous=candidate
+        active_ticket=previous["ticket_id"] if previous else payload.ticket_id
+        wants_human=bool(HUMAN.search(message))
+        if not wants_human:
+            response=followup(message,record,previous,receipt)
+            if response:
+                return {"kind":"followup","case_id":ref,"ticket_id":active_ticket,"reply":response,
+                        "retry_ready":bool(receipt and receipt.get("retry_ready")),"synthetic":True}
         guests.consume(identity,snapshots)
         async def run():
             guests.ensure_capacity(snapshots)
-            # Explicit scoped reference for initial investigation; follow-ups retain context.
+            if wants_human and previous:
+                queued=store.mark_customer_feedback(active_ticket,ref,previous["metrics"]["memory_mode"])
+                return {"kind":"followup","case_id":ref,"ticket_id":active_ticket,"reply":"I understand. I've recorded your request for a specialist in the demo support inbox, together with this purchase's case history.","human_required":True,"feedback_recorded":queued,"synthetic":True}
             result=await engine.chat(message if payload.ticket_id else message+" "+ref,active_case=ref if payload.ticket_id else None,
-                                     active_ticket=payload.ticket_id,customer_session=identity)
+                                     active_ticket=payload.ticket_id,customer_session=identity,allow_action=not wants_human)
+            if wants_human and result.get("ticket_id"):
+                queued=store.mark_customer_feedback(result["ticket_id"],ref,engine.memory.mode)
+                result={**result,"kind":"followup","reply":"I've recorded your request for a specialist. They can see the purchase and verified case evidence.","human_required":True,"feedback_recorded":queued}
             return result
         return safe_result(await durable_write(run))
     @app.post("/api/review/{ticket_id}")

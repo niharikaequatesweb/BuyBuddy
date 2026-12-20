@@ -171,3 +171,22 @@ class SnapshotTests(unittest.TestCase):
                 orders=restored.get("/api/customer/orders").json()["orders"]
                 self.assertEqual(orders[0]["order_id"],repair["corrective_action"]["order_id"])
                 self.assertEqual(len(orders[0]["payments"]),1)
+
+    def test_new_support_action_receipts_restore(self):
+        m=self.manager("support-actions.sqlite")
+        credentials={"username":"restore_support","password":"demo-only-password"}
+        with TestClient(create_app(m.path,snapshot_manager=m)) as client:
+            client.post("/api/customer/session")
+            self.assertEqual(client.post("/api/customer/register",json=credentials).status_code,200)
+            p=client.post("/api/customer/checkout",json={"items":[{"product_id":"P-002","quantity":1}],"outcome":"refund_issue"}).json()
+            r=client.post("/api/customer/chat",json={"checkout_id":p["checkout_id"],"message":"Please check my refund"}).json()
+            self.assertTrue(r["saved"],r)
+            self.assertEqual(r["corrective_action"]["type"],"reconcile_refund")
+            recovered=self.manager("support-actions-recovered.sqlite");recovered.initialize()
+            with TestClient(create_app(recovered.path)) as restored:
+                self.assertEqual(restored.post("/api/customer/login",json=credentials).status_code,200)
+                order=restored.get("/api/customer/orders").json()["orders"][0]
+                self.assertEqual(order["refunds"][0]["settlement"],"CREDITED")
+                follow=restored.post("/api/customer/chat",json={"checkout_id":p["checkout_id"],"message":"What is the status?","ticket_id":r["ticket_id"]}).json()
+                self.assertEqual(follow["kind"],"followup")
+                self.assertIn("completed",follow["reply"])

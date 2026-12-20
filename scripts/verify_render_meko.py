@@ -35,6 +35,56 @@ def main():
     cfg=request("GET","/api/config")
     check(cfg.get("memory_mode")=="meko" and cfg.get("llm_configured") is True and cfg.get("snapshot_enabled") is True and cfg.get("operational_backend")=="sqlite","Live configuration mismatch")
     print("PASS: live Meko mode, LLM configuration, SQLite and snapshots enabled.")
+    if mode=="verify-support-actions":
+        # Only synthetic user-owned checkouts, never payment/carrier APIs.
+        storage=request("GET","/api/storage")
+        count=storage.get("snapshots")
+        check(type(count) is int and count<=25,"Free demo snapshot capacity insufficient for three synthetic action tests; no writes performed")
+        print("PASS: sufficient bounded free snapshot capacity.")
+        providers=request("POST","/api/check")
+        check(providers.get("ok") is True and providers.get("mode")=="meko" and providers.get("llm_status")=="ok","Live Meko or Groq connection failed")
+        print("PASS: actual live Meko read and Groq model call.")
+        for scenario,agent,action,question,follow in (
+            ("refund_issue","finance","reconcile_refund","I've been waiting for my money back","When will I get my refund?"),
+            ("delivery_issue","logistics","release_dispatch","My parcel hasn't shipped yet","When will it arrive?"),
+            ("technical_issue","technical","repair_checkout","Checkout keeps giving me a 502 error","Can I try again?")):
+            jar=CookieJar();opener=build_opener(NoRedirect(),HTTPCookieProcessor(jar))
+            def guest(method,path,body=None):
+                req=Request(BASE+path,method=method,headers={"Content-Type":"application/json","User-Agent":"BuyBuddy-support-check/1.0"},data=json.dumps(body).encode() if body is not None else None)
+                try:
+                    with opener.open(req,timeout=120) as resp:return json.loads(resp.read())
+                except HTTPError as exc:raise RuntimeError("Synthetic support endpoint returned HTTP "+str(exc.code)+" for "+agent) from None
+            check(guest("POST","/api/customer/session").get("role")=="guest","Guest session failed")
+            c=guest("POST","/api/customer/checkout",{"items":[{"product_id":"P-001","quantity":1}],"outcome":scenario})
+            ref=c.get("checkout_id","")
+            check(re.fullmatch(r"CHK-[A-F0-9]{12}",ref) and c.get("backup",{}).get("state")=="verified",agent+" checkout backup not verified")
+            d=guest("POST","/api/customer/chat",{"checkout_id":ref,"message":question})
+            tid=d.get("ticket_id","")
+            check(re.fullmatch(r"[a-f0-9]{12}",tid) and d.get("saved") is True and d.get("corrective_action",{}).get("type")==action,agent+" action or durable backup failed")
+            row=next((x for x in request("GET","/api/investigations") if x["ticket_id"]==tid),{})
+            m=row.get("metrics",{})
+            check(row.get("agent")==agent and m.get("memory_mode")=="meko" and m.get("action_completed") is True and row.get("path") in ("memory","first_time"),agent+" Meko investigation not verified")
+            if row["path"]=="memory":
+                check(m.get("tokens")==0 and bool((row.get("memory") or {}).get("resolution_id")),agent+" memory reuse not verified")
+            else:
+                check(m.get("llm_status")=="ok",agent+" cold LLM decision was not verified")
+            def purchase():
+                return next((x for x in guest("GET","/api/customer/orders")["orders"] if x["checkout_id"]==ref),{})
+            r=purchase()
+            if agent=="finance":check(len(r.get("payments",[]))==1 and r["refunds"][0]["status"]=="COMPLETED" and r["refunds"][0]["settlement"]=="CREDITED","Refund ledger state not verified")
+            if agent=="logistics":check(r.get("shipment_status")=="IN_TRANSIT" and bool(r.get("shipment_eta")),"Dispatch or ETA not verified")
+            if agent=="technical":check(r.get("retry_ready") is True and not r.get("payments") and not r.get("order_id"),"Checkout health or no-charge guarantee not verified")
+            before=request("GET","/api/storage").get("latest_hash")
+            f=guest("POST","/api/customer/chat",{"checkout_id":ref,"ticket_id":tid,"message":follow})
+            check(f.get("kind")=="followup" and f.get("ticket_id")==tid and request("GET","/api/storage").get("latest_hash")==before,agent+" contextual follow-up created a redundant write")
+            if agent=="technical":
+                retry=guest("POST","/api/customer/retry-checkout",{"checkout_id":ref})
+                r=purchase()
+                check(retry.get("backup",{}).get("state")=="verified" and retry.get("order_id")==r.get("order_id") and len(r.get("payments",[]))==1,"Explicit retry or no-double-charge guarantee not verified")
+            print("PASS: "+agent+" "+action+"; Meko "+row["path"]+"; tokens="+str(m.get("tokens"))+"; steps="+str(m.get("steps"))+"; elapsed_ms="+str(m.get("elapsed_ms"))+"; verified action, follow-up and snapshot.",flush=True)
+        check(request("GET","/api/storage").get("state")=="synced","Final backup not verified")
+        print("PASS: all three live agents, actual Meko search, current purchase state, and immediate cloud backups; no automatic learning approvals.")
+        return
     if mode=="verify-repair":
         # Read-only verification of the checkout already repaired in the live browser.
         ref=lines[1]

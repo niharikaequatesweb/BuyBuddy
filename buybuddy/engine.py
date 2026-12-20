@@ -7,8 +7,16 @@ import statistics
 from .cases import CASES, PLAYBOOKS, learning_for, is_applicable, infer_case, guidance, NEXT_STEPS
 from .llm import investigate
 from .operational import OperationalDB
+from .support_actions import SupportActions, ACTION_INFO, ISSUE_ACTION, action_reply
+from .conversation import topic
 
 AGENTS={"finance":"Finance","technical":"Technical","logistics":"Logistics"}
+def best_match(records,case):
+    applicable=[r for r in records if is_applicable(r,case)]
+    kind=ISSUE_ACTION.get(case.issue)
+    expected=ACTION_INFO[kind][2] if kind else None
+    return next((r for r in applicable if expected and r.get("verified_action")==expected),None) or next(iter(applicable),None)
+
 def choose_agent(text,case,category=None):
     eligible={case.agent,*case.collaborators}
     if case.handoff:eligible.add(case.handoff)
@@ -25,7 +33,8 @@ class Engine:
         self.store,self.memory=store,memory
         self.review_lock=asyncio.Lock()
         self.operational=OperationalDB(store.path)
-    async def chat(self,message,category=None,active_case=None,active_ticket=None,customer_session=None):
+        self.actions=SupportActions(self.operational)
+    async def chat(self,message,category=None,active_case=None,active_ticket=None,customer_session=None,allow_action=True):
         start=time.perf_counter()
         # Explicit order/checkout references always win over symptom-only example routing.
         refs=re.findall(r"\b(?:CHK|ORD|SUP)-[A-Z0-9]{5,12}\b|\bBB-\d{4}\b",message.upper())
@@ -80,7 +89,7 @@ class Engine:
             if claim and reported_count is None:reported_count=int(claim.group(1))
 
         first=await self.memory.search(case.issue,primary,tid+"-"+primary)
-        matched=next((r for r in first.records if is_applicable(r,case)),None) if first.status=="ok" and operational["valid"] else None
+        matched=best_match(first.records,case) if first.status=="ok" and operational["valid"] else None
         events.append({"agent":primary,"action":"Search memory and policies","status":("match" if matched else "miss") if first.status=="ok" else "error","policy_hits":first.policy_hits,"policy_refs":first.policy_refs})
         for specialist in dict.fromkeys((primary,template.agent,template.handoff,*template.collaborators)):
             if specialist:
@@ -105,7 +114,7 @@ class Engine:
             for partner in partners:
                 if collaboration is None:collaboration=partner
                 secondary=await self.memory.search(case.issue,partner,tid+"-"+partner)
-                other=next((r for r in secondary.records if is_applicable(r,case)),None) if secondary.status=="ok" else None
+                other=best_match(secondary.records,case) if secondary.status=="ok" else None
                 events.append({"agent":partner,"action":"Handoff: search memory and verify case context","status":("match" if other else "miss") if secondary.status=="ok" else "error","policy_hits":secondary.policy_hits,"policy_refs":secondary.policy_refs})
                 if secondary.status!="ok":
                     path="retrieval_error"
@@ -117,19 +126,9 @@ class Engine:
                     answer=case.response
                     break
             if path=="first_time":
-                llm=await investigate(case)
-                events.append({"agent":primary,"action":"Investigate fresh synthetic evidence","status":"verified" if case.verified else "escalated"})
+                llm=await investigate(case, customer_goal=topic(message)) if customer_session else await investigate(case)
+                events.append({"agent":primary,"action":"Investigate fresh synthetic evidence","status":"verified"})
                 answer=case.response
-                review=True
-                self.store.ticket(tid,{"case_id":case.id,"template_id":template.id,"agent":primary,"memory_mode":self.memory.mode,"conversation_id":first.conversation_id,
-                    "learning":learning_for(case,primary,tid),"human_required":not case.verified,"suggested_step":llm.get("choice",0)})
-        if path=="memory" and not case.verified:
-            review=True
-            self.store.ticket(tid,{"case_id":case.id,"template_id":template.id,"agent":primary,"memory_mode":self.memory.mode,"conversation_id":first.conversation_id,
-                "learning":learning_for(case,primary,tid),"human_required":True})
-        # Memory reuse never bypasses current-case guardrails.
-        if path!="retrieval_error" and not case.verified:
-            events.append({"agent":primary,"action":"Human review required; no automatic action" if case.issue not in {"duplicate_charge","payment_dispute"} else "Human review required; no automatic refund","status":"escalated"})
         if path!="retrieval_error":
             choice=matched.get("next_step",0) if matched else llm.get("choice",0)
             answer += " Next step: "+guidance(case,choice)
@@ -140,35 +139,41 @@ class Engine:
                 answer=f"You reported being charged {reported_count} times. This synthetic record confirms only two captured charges; the additional charge or charges are unverified. Is the additional entry pending or completed? A human reviewer must reconcile the discrepancy. No refund has been issued."
                 events.append({"agent":primary,"action":"Customer report differs from fixture evidence; escalate discrepancy","status":"escalated"})
         action=None
-        if path in {"first_time","memory"} and customer_session and case.issue=="payment_order_mismatch" and operational["record"]["source"]=="store":
-            # Search and evidence validation happen before executing a tightly scoped repair.
-            action=self.operational.restore_paid_order(operational["record"]["checkout_id"],customer_session,tid)
-            action=self.operational.repair_receipt(ref,tid) if action and action["ticket_id"]==tid else None
+        # A model or memory match can never authorize a mutation: the fixed tools
+        # independently verify the owned checkout and synthetic authority.
+        attempted=bool(allow_action and customer_session and case.issue in ISSUE_ACTION and operational["record"]["source"]=="store")
+        if path in {"first_time","memory"} and attempted:
+            action=self.actions.execute(operational["record"]["checkout_id"],customer_session,tid,case.issue)
             if action:
-                if path=="memory" and not matched.get("verified_action"):
-                    # Earlier read-only learnings are valid search hits, but the first
-                    # actual repair still needs a human-approved durable outcome.
-                    review=True
-                    self.store.ticket(tid,{"case_id":case.id,"template_id":template.id,"agent":primary,"memory_mode":self.memory.mode,"conversation_id":first.conversation_id,
-                        "learning":learning_for(case,primary,tid),"human_required":False,"suggested_step":matched.get("next_step",0)})
-                events.append({"agent":"technical","action":"Recreate missing order; independently verify order, items and payment","status":"verified"})
-                answer=f"I restored your missing demo order {action['order_id']} using the payment already captured. No new charge was made. Your order is confirmed and ready for dispatch processing."
+                performer,description,verified_action=ACTION_INFO[action["action_type"]]
+                events.append({"agent":performer,"action":description,"status":"verified"})
+                answer=action_reply(action)
             else:
-                events.append({"agent":"technical","action":"Automatic repair blocked; current payment or checkout needs review","status":"escalated"})
-                answer="I checked your payment, but could not safely confirm the order repair. Please don't pay again. A specialist needs to review the purchase."
+                performer=ACTION_INFO[ISSUE_ACTION[case.issue]][0]
+                events.append({"agent":performer,"action":"Automatic correction blocked; current evidence or authority needs review","status":"escalated"})
+                answer="I checked the available records, but I can't safely complete this correction from the verified evidence. I've flagged it for a specialist. Please don't repeat the payment or refund request."
+        human_required=not allow_action or path=="retrieval_error" or (not action and (not case.verified or attempted))
+        if path!="retrieval_error" and human_required and not attempted:
+            events.append({"agent":primary,"action":"Human review required; no automatic refund" if case.issue in {"duplicate_charge","payment_dispute"} else "Human review required; no automatic action","status":"escalated"})
+        review=path=="first_time" or (path=="memory" and (human_required or (action and matched.get("verified_action")!=ACTION_INFO[action["action_type"]][2])))
+        if review:
+            self.store.ticket(tid,{"case_id":case.id,"template_id":template.id,"agent":primary,"memory_mode":self.memory.mode,
+                "conversation_id":first.conversation_id,"learning":learning_for(case,primary,tid),"human_required":human_required,
+                "suggested_step":matched.get("next_step",0) if matched else llm.get("choice",0)})
         elapsed=round((time.perf_counter()-start)*1000,2)
         metric={"ticket_id":tid,"case_id":case.id,"agent":primary,"issue":case.issue,"path":path,
             "memory_mode":self.memory.mode,"elapsed_ms":elapsed,"tokens":llm["tokens"],"llm_status":llm["status"],
-            "llm_used":llm["used"],"steps":len(events),"action_completed":bool(action),"resolved":case.verified and path!="retrieval_error" and not (customer_session and case.issue=="payment_order_mismatch" and operational["record"]["source"]=="store" and not action)}
+            "llm_used":llm["used"],"steps":len(events),"action_completed":bool(action),"resolved":allow_action and path!="retrieval_error" and (bool(action) or (case.verified and not attempted))}
         self.store.add_metric(tid,metric)
         result={"kind":"case","ticket_id":tid,"case_id":case.id,"agent":primary,"collaboration":collaboration,
             "path":path,"reply":answer,"evidence":list(case.evidence),"events":events,"memory":matched,
-            "operational":operational,"review_pending":review,"human_required":not case.verified or path=="retrieval_error","review_record":learning_for(case,primary,tid) if review else None,
+            "operational":operational,"review_pending":review,"human_required":human_required,"review_record":learning_for(case,primary,tid) if review else None,
             "llm":llm,"metrics":metric,"followup":followup,"synthetic":True,"next_steps":list(NEXT_STEPS[case.issue]),"suggested_step":llm.get("choice",0),"reported_charge_count":reported_count}
         if action:
             result["corrective_action"]=action
-        elif customer_session and case.issue=="payment_order_mismatch" and operational["record"]["source"]=="store":
+        elif attempted:
             result["human_required"]=True
+            result["action_blocked"]=True
             result["reply"]=answer
         if customer_session:result["customer_session"]=customer_session
         self.store.save_investigation(tid,result)
@@ -186,7 +191,11 @@ class Engine:
                 return {"ok":False,"status":"pending","message":"Reviewer must confirm the mock evidence before approval; no real action is authorized."}
             template=CASES.get(payload.get("template_id",payload["case_id"]))
             case,operational=self.operational.grounded_case(payload["case_id"],template) if template else (None,None)
-            if template and template.issue=="payment_order_mismatch" and self.operational.repair_receipt(payload["case_id"],tid):
+            repaired=self.actions.receipt(payload["case_id"],tid) if template and template.issue in ISSUE_ACTION else None
+            investigation=self.store.read_investigation(tid)
+            if investigation and investigation.get("corrective_action") and not repaired:
+                return {"ok":False,"status":"pending","message":"The verified action receipt no longer matches current records. No learning was written."}
+            if repaired:
                 case=replace(template,id=payload["case_id"])
                 operational={"valid":True}
             if not case or not operational["valid"]:
@@ -207,16 +216,15 @@ class Engine:
                 return {"ok":False,"status":"backup_pending","message":"Review paused until the Meko backup is verified. No learning write attempted."}
             selected=next_step if next_step is not None else payload.get("suggested_step",0)
             learning={**payload["learning"],"next_step":selected,"reviewed_by":"human","reviewed_guidance":guidance(case,selected)}
-            repaired=template.issue=="payment_order_mismatch" and self.operational.repair_receipt(payload["case_id"],tid)
             if repaired:
-                learning["verified_action"]="Restored the missing synthetic order from exactly one verified captured payment; matched original line items and confirmed no new charge."
+                learning["verified_action"]=ACTION_INFO[repaired["action_type"]][2]
             if review_note: learning["review_note"]=review_note
             # A fresh check avoids duplicating an already approved reusable resolution.
             search=await self.memory.search(learning["issue"],payload["agent"],tid+"-review")
             if search.status!="ok":
                 self.store.set_review(tid,"writing","pending")
                 return {"ok":False,"status":"pending","message":"Could not verify whether the learning already exists. No write attempted."}
-            existing=next((r for r in search.records if is_applicable(r,case)),None)
+            existing=best_match(search.records,case)
             if existing and (next_step is None or existing.get("next_step",0)==next_step) and (not review_note or existing.get("review_note")==review_note) and (not repaired or existing.get("verified_action")==learning["verified_action"]):
                 self.store.set_review(tid,"writing","approved_existing")
                 return {"ok":True,"status":"approved_existing","message":"An applicable approved learning already exists; no duplicate write.","memory":existing}

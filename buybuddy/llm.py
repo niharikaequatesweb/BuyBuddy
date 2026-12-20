@@ -4,7 +4,7 @@ import os
 import httpx
 from .cases import NEXT_STEPS, guidance
 
-async def investigate(case):
+async def investigate(case, customer_goal=None):
     key=os.getenv("LLM_API_KEY","").strip()
     if not key:
         return {"used":False,"status":"not_configured","tokens":None,"summary":None,"choice":0}
@@ -24,7 +24,7 @@ async def investigate(case):
             result=await client.post(base+"/chat/completions",headers={"Authorization":f"Bearer {key}"},json={
                 "model":model,**options,"messages":[
                     {"role":"system","content":"Select the most relevant safe next step from the supplied list for this synthetic support case. Return JSON only: {\"choice\": integer index, \"evidence\": [zero-based evidence indexes]}. Never invent facts or propose actions outside the list."},
-                    {"role":"user","content":json.dumps({"issue":case.issue,"evidence":case.evidence,"allowed_next_steps":NEXT_STEPS[case.issue]})}]})
+                    {"role":"user","content":json.dumps({"issue":case.issue,"evidence":case.evidence,"allowed_next_steps":NEXT_STEPS[case.issue], "customer_goal":customer_goal if customer_goal in {"refund","delivery","technical","payment","general"} else None})}]})
             if result.status_code==404 and base=="https://api.groq.com/openai/v1":
                 # Check model visibility with the same credential; return only a
                 # bounded diagnostic, never provider messages, lists or tokens.

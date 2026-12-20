@@ -145,7 +145,7 @@ with sync_playwright() as p:
     customer.get_by_role("button",name="Add AeroRun Sneakers to bag").click()
     customer.get_by_role("button",name="Shopping bag").click()
     customer.get_by_text("Optional demo scenario").click()
-    customer.locator("#simulate-issue").check()
+    customer.locator("#demo-scenario").select_option("payment_issue")
     customer.get_by_role("button",name="Place demo order").click()
     expect(customer.get_by_role("button",name="Restore my order")).to_be_visible(timeout=15000)
     customer.get_by_role("button",name="Restore my order").click()
@@ -166,4 +166,42 @@ with sync_playwright() as p:
     assert customer.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     assert not errs,errs
     print("PASS: customer registration, product photos, checkout repair, account isolation and sign-in")
+    # Fresh guest sessions exercise real simulated corrective actions with typed requests.
+    for outcome,prompt,title,followup,expected in [
+        ("refund_issue","I've been waiting for my money back","Refund reconciled","When will I get my refund?","now completed"),
+        ("delivery_issue","My parcel hasn't shipped yet","Dispatch released","When will it arrive?","estimated delivery date"),
+        ("technical_issue","The checkout keeps giving me a 502 error","Checkout repaired","Can I try again?","retry the same demo checkout")]:
+        guest=browser.new_page(viewport={"width":390,"height":844})
+        guest.on("pageerror",lambda e:errs.append(str(e)))
+        guest.goto(base)
+        guest.get_by_role("button",name="Add AeroRun Sneakers to bag").click()
+        guest.get_by_role("button",name="Shopping bag").click()
+        guest.get_by_text("Optional demo scenario").click()
+        guest.locator("#demo-scenario").select_option(outcome)
+        guest.get_by_role("button",name="Place demo order").click()
+        expect(guest.locator("#chat-window")).to_be_visible(timeout=15000)
+        guest.locator("#chat-input").fill(prompt)
+        guest.locator("#chat-send").click()
+        expect(guest.locator(".action-receipt")).to_contain_text(title,timeout=20000)
+        guest.locator("#chat-input").fill(followup)
+        guest.locator("#chat-send").click()
+        expect(guest.locator("#chat-log .bubble.bot").last).to_contain_text(expected,timeout=15000)
+        expect(guest.locator("#chat-send")).to_be_enabled(timeout=15000)
+        if outcome=="technical_issue":
+            guest.get_by_role("button",name="Retry demo checkout",exact=True).click()
+            guest.get_by_role("button",name="Confirm demo retry").click()
+            expect(guest.locator("#chat-log")).to_contain_text("One simulated payment was recorded",timeout=15000)
+            guest.locator("#chat-options").get_by_role("button",name="View my order").click()
+            expect(guest.locator("#own-orders")).to_contain_text("not dispatched")
+        else:
+            guest.get_by_role("button",name="Close chat").click()
+            if outcome=="refund_issue":
+                expect(guest.locator("#own-refunds")).to_contain_text("credited")
+            else:
+                expect(guest.locator("#own-orders")).to_contain_text("in transit")
+        assert guest.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        guest.screenshot(path=str(root/(outcome+".png")),full_page=True)
+        guest.close()
+        print("PASS: "+outcome+" customer action, natural follow-up and updated purchase state")
+    assert not errs,errs
     browser.close()
