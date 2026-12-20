@@ -1,2 +1,2 @@
-resume
-Recover the first uncertain write without duplicate memory, test exact Technical readback, then verify the new Logistics pair.
+connectivity
+Verify configured Meko datapack reads and Groq inference only; no approved memory writes. Do not retry any uncertain prior write.
