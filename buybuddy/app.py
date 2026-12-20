@@ -12,13 +12,14 @@ from .cases import CASES, TECH_METADATA
 from .store import Store
 from .memory import LocalMemory, MekoMemory
 from .engine import Engine
+from .llm import investigate
 
 ROOT=Path(__file__).resolve().parent.parent
 load_dotenv(ROOT/".env")
 def create_app(store_path=None,memory=None):
     mode=os.getenv("MEMORY_MODE","local").lower()
     if mode not in {"local","meko"}:raise RuntimeError("MEMORY_MODE must be local or meko")
-    store=Store(store_path or os.getenv("STATE_DB",str(ROOT/".state/buybuddy.sqlite3")))
+    store=Store(store_path or os.getenv("DATABASE_URL") or os.getenv("STATE_DB",str(ROOT/".state/buybuddy.sqlite3")))
     provider=memory or (MekoMemory(os.getenv("MEKO_URL","https://mcp.mekodata.ai/mcp"),os.getenv("MEKO_API_KEY",""),os.getenv("MEKO_DATAPACK_ID","")) if mode=="meko" else LocalMemory(store))
     engine=Engine(store,provider)
     app=FastAPI(title="BuyBuddy",version="1.0.0")
@@ -55,11 +56,19 @@ def create_app(store_path=None,memory=None):
     @app.get("/api/config")
     def config():
         return {"memory_mode":provider.mode,"llm_configured":bool(os.getenv("LLM_API_KEY")),
-                "review_token_required":requires_token(),"synthetic_only":True}
+                "review_token_required":requires_token(),"synthetic_only":True,
+                "operational_backend":store.backend,"meko_credentials_configured":bool(os.getenv("MEKO_API_KEY") and os.getenv("MEKO_DATAPACK_ID"))}
     @app.post("/api/check")
     async def check(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)
-        return await provider.check()
+        memory_status=await provider.check()
+        if not os.getenv("LLM_API_KEY","").strip():
+            return {**memory_status,"llm_status":"not_configured","message":memory_status["message"]+" LLM key is not configured."}
+        case,evidence=engine.operational.grounded_case("BB-1001",CASES["BB-1001"])
+        result=await investigate(case) if case and evidence["valid"] else {"status":"evidence_unavailable"}
+        status=result["status"]
+        return {**memory_status,"llm_status":status,"llm_diagnostic":result.get("diagnostic"),
+                "message":memory_status["message"]+(" LLM response verified." if status=="ok" else " LLM verification failed: "+result.get("diagnostic",status)+".")}
     @app.get("/api/cases")
     def cases():
         return [{"id":c.id,"issue":c.issue,"agent":c.agent, **TECH_METADATA.get(c.id,{"title":c.issue.replace("_"," ").title(),"priority":"standard","variant":"example","example":c.issue.replace("_"," ")})} for c in CASES.values()]

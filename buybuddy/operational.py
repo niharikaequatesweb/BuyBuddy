@@ -3,7 +3,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import date, timedelta, datetime, timezone
 from pathlib import Path
-import sqlite3
+from .database import connect, is_postgres
 import uuid
 from .cases import CASES, PLAYBOOKS
 
@@ -17,20 +17,20 @@ TODAY='2026-12-01' # fixed reference date for deterministic historical seed only
 
 class OperationalDB:
     def __init__(self,path):
-        self.path=Path(path).resolve()
+        self.path=path if is_postgres(path) else Path(path).resolve()
+        self.backend="postgresql" if is_postgres(path) else "sqlite"
         with closing(self.connect()) as db:
-            db.executescript(SCHEMA.read_text())
+            if self.backend=="sqlite":
+                db.executescript(SCHEMA.read_text())
             with db:
                 db.execute('BEGIN IMMEDIATE')
+                if self.backend=="postgresql":
+                    db.executescript(SCHEMA.read_text())
                 if not db.execute("SELECT 1 FROM op_meta WHERE key='seed_v1'").fetchone():
                     self.seed(db)
                     db.execute("INSERT INTO op_meta VALUES ('seed_v1','1')")
     def connect(self,readonly=False):
-        db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=10) if readonly else sqlite3.connect(self.path,timeout=10)
-        db.row_factory=sqlite3.Row
-        db.execute('PRAGMA foreign_keys=ON')
-        if readonly: db.execute('PRAGMA query_only=ON')
-        return db
+        return connect(self.path,readonly,named=True)
     def seed(self,db):
         db.executemany('INSERT INTO customers VALUES (?,?,?)',[(f'C-{i:04}',f'Demo customer {i:04}','ACTIVE') for i in range(1,201)])
         products=FEATURED+[(f'P-{i:03}',f'{["Desk lamp","Travel mug","Notebook","USB cable","Storage box","Phone stand"][i%6]} — model {i:02}','Synthetic catalog item',399+i*79,0) for i in range(5,51)]
@@ -134,7 +134,7 @@ class OperationalDB:
             where='WHERE c.checkout_id LIKE ? OR COALESCE(o.order_id,\'\') LIKE ? OR COALESCE(s.support_id,\'\') LIKE ?'
             params=(pattern,pattern,pattern)
             base=' FROM checkouts c LEFT JOIN orders o USING(checkout_id) LEFT JOIN support_tickets s USING(checkout_id)'
-            rows=db.execute('SELECT c.checkout_id,c.amount,c.source,o.order_id,o.status,s.support_id'+base+where+' ORDER BY (c.source=\'store\') DESC,c.rowid DESC LIMIT ? OFFSET ?',(*params,limit,offset))
+            rows=db.execute('SELECT c.checkout_id,c.amount,c.source,o.order_id,o.status,s.support_id'+base+where+' ORDER BY (c.source=\'store\') DESC,c.created_at DESC,c.checkout_id DESC LIMIT ? OFFSET ?',(*params,limit,offset))
             return {'total':db.execute('SELECT COUNT(*)'+base+where,params).fetchone()[0],'records':[dict(r) for r in rows]}
     def _rows(self,db,sql,ref):
         return [dict(r) for r in db.execute(sql,(ref,))]

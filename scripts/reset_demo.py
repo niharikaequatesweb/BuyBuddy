@@ -6,7 +6,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 load_dotenv()
 p=argparse.ArgumentParser();p.add_argument("--confirm-server-stopped",action="store_true");args=p.parse_args()
-if os.getenv("MEMORY_MODE","local")!="local" or not args.confirm_server_stopped:
+if os.getenv("DATABASE_URL") or os.getenv("MEMORY_MODE","local")!="local" or not args.confirm_server_stopped:
     p.error("Only local demo state can be archived; stop the server and confirm first.")
 db=Path(os.getenv("STATE_DB",".state/buybuddy.sqlite3"))
 if any(Path(str(db)+suffix).exists() for suffix in ("-wal","-shm","-journal")):

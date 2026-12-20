@@ -61,3 +61,28 @@ jobs:
           docker compose logs --no-color
           docker compose down -v
 
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: buybuddy
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: buybuddy_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U buybuddy -d buybuddy_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: PostgreSQL restart, read-only and cross-agent integration
+        env:
+          TEST_POSTGRES_URL: postgresql://buybuddy:test-only@localhost:5432/buybuddy_test
+        run: python -m unittest discover -s tests -p test_postgres_integration.py -v

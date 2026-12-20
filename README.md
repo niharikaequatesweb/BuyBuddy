@@ -212,3 +212,33 @@ The `feature_niharika` integration adapts all 32 technical ticket examples from 
 
 ### Relational operational demo
 SQLite now includes a versioned, deterministic e-commerce seed (see [schema and seed notes](data/operational/README.md)). The Operational Data Explorer lists/searches checkout and order references, while the Mini Store creates linked synthetic checkout/payment rows from catalog prices. SQL facts are read before memory validation and again before approval. No actual transactions or inventory mutations occur. Use the existing `STATE_DB` for demo state; Render free instances may reset it. Run `python -m unittest discover -s tests -v` to test the original flows, all 45 scenarios, data integrity, read-only enforcement, dynamic checkout, and stale-evidence rejection.
+
+### Persistent operational storage and live provider verification
+
+SQLite remains the default for local development. Set the **private** Render environment variable
+`DATABASE_URL` to a dedicated PostgreSQL connection URL to store the operational
+dataset, simulated checkouts, investigations, review status, metrics and learning audit
+outside the web container. The same deterministic seed initializes an empty database once.
+Do not set the URL to a shared production database: this app creates its own demo tables.
+The switch does not automatically import an existing SQLite file; export any existing
+runtime demo state first if it must be retained. A configured database failure stops startup
+rather than silently switching to ephemeral SQLite. Free Render PostgreSQL is temporary
+and expires; choose a durable provider for long-term operations.
+
+For the existing private Meko and Groq integration, privately configure `MEMORY_MODE=meko`,
+`MEKO_API_KEY`, `MEKO_DATAPACK_ID`, `MEKO_URL`, `LLM_API_KEY`,
+`LLM_BASE_URL=https://api.groq.com/openai/v1`,
+`LLM_MODEL=openai/gpt-oss-120b` and `REVIEW_TOKEN`. Use **Test connection** after unlocking
+Agent Copilot to verify both provider reads and one bounded LLM response. A successful
+connectivity check does not prove that memory writes or cross-agent reuse work.
+
+Cross-agent demonstration on a fresh private test datapack:
+1. Open BB-1001 as Finance, inspect the verified SQL evidence and approve its generalised guidance.
+2. Open BB-1002 as Technical after indexing; confirm the same resolution ID, Finance → Technical, and zero model tokens.
+3. Repeat BB-7001 (Finance, all three specialists) → BB-7002 (Logistics).
+4. Verify different checkout IDs, matching learning ID and current evidence. Check actual measured
+   latency rather than assuming memory search is faster. Never delete provider memory to force a cold result.
+
+The PostgreSQL integration test uses a disposable database in GitHub Actions, while
+`scripts.verify_live` remains the private actual-Meko verifier. No keys or connection strings
+should be committed.

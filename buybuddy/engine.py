@@ -83,7 +83,7 @@ class Engine:
         for specialist in dict.fromkeys((primary,template.agent,template.handoff,*template.collaborators)):
             if specialist:
                 data=operational["by_agent"][specialist]
-                events.append({"agent":specialist,"action":"Read-only SQLite: "+", ".join(data["tables"]),"status":"verified" if operational["valid"] else "error","data_source":"sqlite"})
+                events.append({"agent":specialist,"action":"Read-only "+("PostgreSQL" if self.operational.backend=="postgresql" else "SQLite")+": "+", ".join(data["tables"]),"status":"verified" if operational["valid"] else "error","data_source":self.operational.backend})
         llm={"used":False,"status":"skipped","tokens":0,"summary":None}
         review=False
         collaboration=None
@@ -95,7 +95,7 @@ class Engine:
             answer="Shared memory could not be verified. The case is paused rather than pretending this was a memory miss. "+(first.error or "")
         elif matched:
             path="memory"
-            events.append({"agent":primary,"action":"Verify match against current mock evidence","status":"verified"})
+            events.append({"agent":primary,"action":"Verify match against current operational evidence","status":"verified"})
             answer=case.response
         else:
             path="first_time"

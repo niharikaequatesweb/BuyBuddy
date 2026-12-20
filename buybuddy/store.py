@@ -1,29 +1,35 @@
 import json
-import sqlite3
+from .database import connect, is_postgres
 from pathlib import Path
 
 class Store:
     def __init__(self, path):
-        self.path=Path(path)
-        self.path.parent.mkdir(parents=True,exist_ok=True)
+        self.path=path if is_postgres(path) else Path(path)
+        self.backend="postgresql" if is_postgres(path) else "sqlite"
+        self.order_column="seq" if self.backend=="postgresql" else "rowid"
         with self.connect() as db:
-            db.executescript("""
+            if self.backend=="postgresql": db.execute("BEGIN IMMEDIATE")
+            schema="""
             CREATE TABLE IF NOT EXISTS learning (id TEXT PRIMARY KEY, record TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, payload TEXT NOT NULL, review_state TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS investigations (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS metrics (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-            """)
+            CREATE TABLE IF NOT EXISTS learning_audit (id TEXT PRIMARY KEY, mode TEXT NOT NULL, record TEXT NOT NULL);
+            """
+            if self.backend=="postgresql":
+                schema=schema.replace("PRIMARY KEY,", "PRIMARY KEY, seq BIGSERIAL UNIQUE,")
+            db.executescript(schema)
     def connect(self):
-        return sqlite3.connect(self.path,timeout=10)
+        return connect(self.path)
     def local_memories(self):
         with self.connect() as db:
-            return [json.loads(r[0]) for r in db.execute("SELECT record FROM learning ORDER BY rowid DESC")]
+            return [json.loads(r[0]) for r in db.execute(f"SELECT record FROM learning ORDER BY {self.order_column} DESC")]
     def save_local(self, record):
         with self.connect() as db:
-            db.execute("INSERT OR IGNORE INTO learning VALUES (?,?)",(record["resolution_id"],json.dumps(record)))
+            db.execute("INSERT INTO learning (id,record) VALUES (?,?) ON CONFLICT(id) DO NOTHING",(record["resolution_id"],json.dumps(record)))
     def ticket(self, id, payload):
         with self.connect() as db:
-            db.execute("INSERT INTO tickets VALUES (?,?,?)",(id,json.dumps(payload),"pending"))
+            db.execute("INSERT INTO tickets (id,payload,review_state) VALUES (?,?,?)",(id,json.dumps(payload),"pending"))
     def read_ticket(self, id):
         with self.connect() as db:
             row=db.execute("SELECT payload,review_state FROM tickets WHERE id=?",(id,)).fetchone()
@@ -34,29 +40,27 @@ class Store:
             return cur.rowcount==1
     def add_metric(self, id, payload):
         with self.connect() as db:
-            db.execute("INSERT INTO metrics VALUES (?,?)",(id,json.dumps(payload)))
+            db.execute("INSERT INTO metrics (id,payload) VALUES (?,?)",(id,json.dumps(payload)))
     def metrics(self):
         with self.connect() as db:
-            return [json.loads(row[0]) for row in db.execute("SELECT payload FROM metrics ORDER BY rowid DESC LIMIT 100")]
+            return [json.loads(row[0]) for row in db.execute(f"SELECT payload FROM metrics ORDER BY {self.order_column} DESC LIMIT 100")]
 
 
     def save_investigation(self, id, payload):
         with self.connect() as db:
-            db.execute("INSERT INTO investigations VALUES (?,?)",(id,json.dumps(payload)))
+            db.execute("INSERT INTO investigations (id,payload) VALUES (?,?)",(id,json.dumps(payload)))
     def investigations(self):
         with self.connect() as db:
-            rows=db.execute("SELECT i.payload,t.review_state FROM investigations i LEFT JOIN tickets t ON i.id=t.id ORDER BY i.rowid DESC LIMIT 100").fetchall()
+            rows=db.execute(f"SELECT i.payload,t.review_state FROM investigations i LEFT JOIN tickets t ON i.id=t.id ORDER BY i.{self.order_column} DESC LIMIT 100").fetchall()
         return [{**json.loads(payload),"review_state":state} for payload,state in rows]
 
     def record_learning(self, record, result, mode):
         with self.connect() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS learning_audit (id TEXT PRIMARY KEY, mode TEXT NOT NULL, record TEXT NOT NULL)")
-            db.execute("INSERT OR IGNORE INTO learning_audit VALUES (?,?,?)",(record["resolution_id"],mode,json.dumps({**record,**result})))
+            db.execute("INSERT INTO learning_audit (id,mode,record) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING",(record["resolution_id"],mode,json.dumps({**record,**result})))
 
     def learning_audit(self, mode):
         with self.connect() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS learning_audit (id TEXT PRIMARY KEY, mode TEXT NOT NULL, record TEXT NOT NULL)")
-            rows=db.execute("SELECT record FROM learning_audit WHERE mode=? ORDER BY rowid DESC LIMIT 100",(mode,)).fetchall()
+            rows=db.execute(f"SELECT record FROM learning_audit WHERE mode=? ORDER BY {self.order_column} DESC LIMIT 100",(mode,)).fetchall()
             return [json.loads(r[0]) for r in rows]
 
 
