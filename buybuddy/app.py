@@ -2,6 +2,8 @@ from contextlib import asynccontextmanager
 import asyncio
 import hmac
 import os
+import re
+import secrets
 from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Header, Query, Request, Response
@@ -16,7 +18,7 @@ from .engine import Engine
 from .llm import investigate
 from .snapshots import MekoArtifacts, SnapshotManager, SnapshotError
 from .database import is_postgres
-from .customer import GuestSessions, SAMPLE_CASES, REFS, safe_result
+from .customer import GuestSessions, CustomerAccounts, SAMPLE_CASES, REFS, safe_result
 
 ROOT=Path(__file__).resolve().parent.parent
 load_dotenv(ROOT/".env")
@@ -107,6 +109,7 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         if requires_token() and not authorized(token):
             raise HTTPException(403,"Employee reviewer token is required.")
     guests=GuestSessions(os.getenv("GUEST_SIGNING_KEY") or os.getenv("REVIEW_TOKEN"))
+    accounts=CustomerAccounts(engine.operational,os.getenv("GUEST_SIGNING_KEY") or os.getenv("REVIEW_TOKEN") or "")
     @app.get("/")
     def index():return FileResponse(ROOT/"static/index.html")
     @app.get("/employee")
@@ -164,9 +167,45 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         message: str=Field(min_length=1,max_length=500)
         checkout_id: str|None=Field(default=None,max_length=24)
         ticket_id: str|None=Field(default=None,max_length=12)
+    class AccountInput(BaseModel):
+        model_config=ConfigDict(extra="forbid")
+        username:str=Field(min_length=3,max_length=24)
+        password:str=Field(min_length=8,max_length=128)
+    def secure_cookie(request):
+        return request.url.scheme=="https" or os.getenv("RENDER")=="true"
+    def account_name(payload):
+        name=payload.username.strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{2,23}",name):
+            raise HTTPException(400,"Use a 3–24 character demo username with letters, numbers, hyphens or underscores.")
+        return name
     @app.post("/api/customer/session")
     def guest_session(request:Request,response:Response):
-        guests.issue(request,response,request.url.scheme=="https" or os.getenv("RENDER")=="true")
+        identity=guests.issue(request,response,secure_cookie(request))
+        return accounts.profile(identity)
+    @app.post("/api/customer/register")
+    async def register(payload:AccountInput,request:Request,response:Response):
+        username=account_name(payload)
+        guests.auth_attempt(username)
+        current=guests.read(request)
+        if current and current.startswith("A-"):
+            raise HTTPException(409,"Sign out before creating another account.")
+        guests.consume(current or "registration",snapshots)
+        async def run():
+            guests.ensure_capacity(snapshots)
+            identity=await asyncio.to_thread(accounts.register,username,payload.password,current)
+            guests.issue(request,response,secure_cookie(request),identity)
+            return accounts.profile(identity)
+        return await durable_write(run)
+    @app.post("/api/customer/login")
+    async def login(payload:AccountInput,request:Request,response:Response):
+        username=account_name(payload)
+        guests.auth_attempt(username)
+        identity=await asyncio.to_thread(accounts.authenticate,username,payload.password)
+        guests.issue(request,response,secure_cookie(request),identity)
+        return accounts.profile(identity)
+    @app.post("/api/customer/logout")
+    def logout(request:Request,response:Response):
+        guests.issue(request,response,secure_cookie(request),"G-"+secrets.token_hex(12))
         return {"role":"guest","synthetic":True}
     @app.get("/api/customer/orders")
     def guest_orders(request:Request):

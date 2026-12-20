@@ -120,6 +120,52 @@ class OperationalDB:
             template='BB-1001' if issue=='payment_order_mismatch' else 'BB-1003'
             self.insert_checkout(db,ref,customer_id,lines,issue,'store',ref,template)
             return {'checkout_id':ref,'amount':sum(q*p for _,q,p in lines),'currency':'INR','synthetic':True,'order_id':None if issue=='payment_order_mismatch' else 'ORD-'+ref[4:]}
+    def restore_paid_order(self, ref, customer_id, ticket_id):
+        """Restore only an owned, synthetic checkout with exactly one verified captured payment.
+        This is a fixed, atomic operation; the model never supplies SQL or amounts.
+        """
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            record=db.execute("SELECT * FROM checkouts WHERE checkout_id=? AND customer_id=? AND source='store'",(ref,customer_id)).fetchone()
+            if not record:
+                return None
+            existing=db.execute('SELECT * FROM corrective_actions WHERE checkout_id=?',(ref,)).fetchone()
+            if existing:
+                return dict(existing)
+            payments=self._rows(db,'SELECT * FROM payments WHERE checkout_id=?',ref)
+            items=self._rows(db,'SELECT * FROM checkout_items WHERE checkout_id=?',ref)
+            hooks=self._rows(db,'SELECT * FROM webhook_events WHERE checkout_id=?',ref)
+            if (record['reconciliation']!='VERIFIED' or len(payments)!=1 or not items
+                or sum(i['quantity']*i['unit_price'] for i in items)!=record['amount']
+                or payments[0]['status']!='CAPTURED' or payments[0]['authorization']!='VERIFIED'
+                or payments[0]['amount']!=record['amount'] or payments[0]['refund_eligibility']!='NOT_REQUESTED'
+                or not any(h['event_type']=='ORDER_CREATE' and h['status']=='RECONCILED' for h in hooks)
+                or db.execute('SELECT 1 FROM orders WHERE checkout_id=?',(ref,)).fetchone()
+                or db.execute('SELECT 1 FROM refunds WHERE payment_id=?',(payments[0]['payment_id'],)).fetchone()):
+                return None
+            order_id='ORD-'+ref[4:]
+            shipment_id='SHP-'+ref[4:]
+            now=datetime.now(timezone.utc).isoformat()
+            db.execute('INSERT INTO orders VALUES (?,?,?,?)',(order_id,ref,'CONFIRMED',now))
+            db.execute('INSERT INTO order_items SELECT ?,product_id,quantity,unit_price FROM checkout_items WHERE checkout_id=?',(order_id,ref))
+            db.execute('INSERT INTO shipments VALUES (?,?,?,?,?,?)',(shipment_id,order_id,'Demo carrier','NOT_DISPATCHED',(date.today()+timedelta(days=5)).isoformat(),'NONE'))
+            db.execute('INSERT INTO shipment_events VALUES (?,?,?,?)',(shipment_id+'-0',shipment_id,'BOOKED',now))
+            db.execute("UPDATE checkouts SET reconciliation='RESTORED' WHERE checkout_id=?",(ref,))
+            db.execute("INSERT INTO corrective_actions VALUES (?,?,?,?,?)",(ref,ticket_id,order_id,'restore_paid_order',now))
+            return dict(db.execute('SELECT * FROM corrective_actions WHERE checkout_id=?',(ref,)).fetchone())
+    def repair_receipt(self, ref, ticket_id=None):
+        with closing(self.connect(True)) as db:
+            record=self._resolve(db,ref)
+            if not record:return None
+            receipt=db.execute('SELECT * FROM corrective_actions WHERE checkout_id=?',(record['checkout_id'],)).fetchone()
+            if not receipt or (ticket_id and receipt['ticket_id']!=ticket_id):return None
+            if record['order_id']!=receipt['order_id'] or record['reconciliation']!='RESTORED':return None
+            items=db.execute('SELECT product_id,quantity,unit_price FROM checkout_items WHERE checkout_id=? ORDER BY product_id',(record['checkout_id'],)).fetchall()
+            purchased=db.execute('SELECT product_id,quantity,unit_price FROM order_items WHERE order_id=? ORDER BY product_id',(receipt['order_id'],)).fetchall()
+            payments=self._rows(db,'SELECT * FROM payments WHERE checkout_id=?',record['checkout_id'])
+            if not items or [dict(r) for r in items]!=[dict(r) for r in purchased] or len(payments)!=1 or payments[0]['status']!='CAPTURED' or payments[0]['authorization']!='VERIFIED' or payments[0]['amount']!=record['amount'] or record['order_status']!='CONFIRMED':return None
+            if not db.execute('SELECT 1 FROM shipments WHERE order_id=?',(receipt['order_id'],)).fetchone():return None
+            return dict(receipt)
     def customer_orders(self,customer_id,samples=()):
         """Only the guest's own data plus explicitly allowed fictional sample checkouts."""
         with closing(self.connect(True)) as db:

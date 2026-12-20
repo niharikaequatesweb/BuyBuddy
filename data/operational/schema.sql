@@ -18,3 +18,5 @@ CREATE INDEX IF NOT EXISTS op_log_checkout ON technical_logs(checkout_id);
 CREATE INDEX IF NOT EXISTS op_webhook_checkout ON webhook_events(checkout_id);
 CREATE INDEX IF NOT EXISTS op_refund_payment ON refunds(payment_id);
 CREATE INDEX IF NOT EXISTS op_shipment_events ON shipment_events(shipment_id);
+CREATE TABLE IF NOT EXISTS customer_accounts(username TEXT PRIMARY KEY,customer_id TEXT UNIQUE NOT NULL REFERENCES customers(customer_id),salt TEXT NOT NULL,password_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS corrective_actions(checkout_id TEXT PRIMARY KEY REFERENCES checkouts(checkout_id),ticket_id TEXT UNIQUE NOT NULL,order_id TEXT UNIQUE NOT NULL REFERENCES orders(order_id),action_type TEXT NOT NULL,completed_at TEXT NOT NULL);

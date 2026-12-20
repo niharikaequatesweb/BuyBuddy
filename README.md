@@ -309,3 +309,36 @@ reset on restart. Employee access is separate; never share REVIEW_TOKEN.
 Normal checkout simulates a confirmed order; the optional issue simulates
 a captured payment with no order. No real payments, refunds or fulfillment occur.
 Immediate Meko snapshots still protect checkout, investigation and review writes.
+
+### Storefront update — accounts and corrective action
+
+Open **Account** in the store header and choose Guest, Customer, or Employee.
+Customer registration uses a fictional username and a demo-only password (no email
+or payment details); guest purchases are transferred on registration. Signing in
+on another browser restores that account's purchases. Passwords are stored as
+salted PBKDF2 hashes with a server-side pepper when a signing or reviewer secret
+is configured. Do not reuse a real password. Employee access remains separately
+protected by the configured reviewer token; the storefront transfers it only
+for immediate navigation to the employee page, where it is removed from session
+storage. These are demonstration accounts, not production identity management.
+
+**Working repair walkthrough:** add a product to the bag, open Optional demo
+scenario, tick the missing-order simulation and place the demo order. Click
+Restore my order in chat. The assistant searches memory first, checks payment,
+order, line items and reconciliation, then atomically creates the missing
+synthetic order and shipment booking, without adding any payment. My Orders
+refreshes. The same checkout cannot be repaired twice. Shared seed examples
+remain read-only. Duplicate charges, disputes and unknown eligibility remain
+human-review cases. No real payment, carrier or customer system is connected.
+
+In the employee queue, inspect the investigation and click **Approve & share**.
+Optional corrections and irreversible promotion beyond the shared datapack are
+collapsed under Edit learning or sharing options. A repaired case is revalidated
+against its persisted corrective-action receipt and current payment/order data
+before learning is saved. The generalized verified action contains no account
+or purchase identifiers. Another checkout with the same issue can use the
+approved learning with a different agent; metrics report trace steps, latency
+and measured model tokens. New account/repair tables are included in SQLite
+snapshots; previous snapshot schemas are accepted and upgraded on startup.
+Keep the private signing secrets stable. Demo account registration and repairs
+consume the same bounded free snapshot budget.

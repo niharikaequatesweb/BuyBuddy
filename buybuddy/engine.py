@@ -2,6 +2,7 @@ import asyncio
 import re
 import time
 import uuid
+from dataclasses import replace
 import statistics
 from .cases import CASES, PLAYBOOKS, learning_for, is_applicable, infer_case, guidance, NEXT_STEPS
 from .llm import investigate
@@ -37,7 +38,7 @@ class Engine:
             record=self.operational.resolve(ref)
             if not record:
                 return {"kind":"clarification","reply":"I found no matching synthetic order or checkout. Please check the reference in the demo order list."}
-            template=CASES.get(record["template_id"] or "BB-1003")
+            template=CASES["BB-1003"] if self.operational.repair_receipt(ref) else CASES.get(record["template_id"] or "BB-1003")
             case,followup=template,not refs and bool(active_case)
         else:
             case,followup=infer_case(message,active_case)
@@ -138,15 +139,31 @@ class Engine:
             if reported_count and reported_count!=2:
                 answer=f"You reported being charged {reported_count} times. This synthetic record confirms only two captured charges; the additional charge or charges are unverified. Is the additional entry pending or completed? A human reviewer must reconcile the discrepancy. No refund has been issued."
                 events.append({"agent":primary,"action":"Customer report differs from fixture evidence; escalate discrepancy","status":"escalated"})
+        action=None
+        if path in {"first_time","memory"} and customer_session and case.issue=="payment_order_mismatch" and operational["record"]["source"]=="store":
+            # Search and evidence validation happen before executing a tightly scoped repair.
+            action=self.operational.restore_paid_order(operational["record"]["checkout_id"],customer_session,tid)
+            action=self.operational.repair_receipt(ref,tid) if action and action["ticket_id"]==tid else None
+            if action:
+                events.append({"agent":"technical","action":"Recreate missing order; independently verify order, items and payment","status":"verified"})
+                answer=f"I restored your missing demo order {action['order_id']} using the payment already captured. No new charge was made. Your order is confirmed and ready for dispatch processing."
+            else:
+                events.append({"agent":"technical","action":"Automatic repair blocked; current payment or checkout needs review","status":"escalated"})
+                answer="I checked your payment, but could not safely confirm the order repair. Please don't pay again. A specialist needs to review the purchase."
         elapsed=round((time.perf_counter()-start)*1000,2)
         metric={"ticket_id":tid,"case_id":case.id,"agent":primary,"issue":case.issue,"path":path,
             "memory_mode":self.memory.mode,"elapsed_ms":elapsed,"tokens":llm["tokens"],"llm_status":llm["status"],
-            "llm_used":llm["used"],"resolved":case.verified and path!="retrieval_error"}
+            "llm_used":llm["used"],"steps":len(events),"action_completed":bool(action),"resolved":case.verified and path!="retrieval_error" and not (customer_session and case.issue=="payment_order_mismatch" and operational["record"]["source"]=="store" and not action)}
         self.store.add_metric(tid,metric)
         result={"kind":"case","ticket_id":tid,"case_id":case.id,"agent":primary,"collaboration":collaboration,
             "path":path,"reply":answer,"evidence":list(case.evidence),"events":events,"memory":matched,
             "operational":operational,"review_pending":review,"human_required":not case.verified or path=="retrieval_error","review_record":learning_for(case,primary,tid) if review else None,
             "llm":llm,"metrics":metric,"followup":followup,"synthetic":True,"next_steps":list(NEXT_STEPS[case.issue]),"suggested_step":llm.get("choice",0),"reported_charge_count":reported_count}
+        if action:
+            result["corrective_action"]=action
+        elif customer_session and case.issue=="payment_order_mismatch" and operational["record"]["source"]=="store":
+            result["human_required"]=True
+            result["reply"]=answer
         if customer_session:result["customer_session"]=customer_session
         self.store.save_investigation(tid,result)
         return result
@@ -163,6 +180,9 @@ class Engine:
                 return {"ok":False,"status":"pending","message":"Reviewer must confirm the mock evidence before approval; no real action is authorized."}
             template=CASES.get(payload.get("template_id",payload["case_id"]))
             case,operational=self.operational.grounded_case(payload["case_id"],template) if template else (None,None)
+            if template and template.issue=="payment_order_mismatch" and self.operational.repair_receipt(payload["case_id"],tid):
+                case=replace(template,id=payload["case_id"])
+                operational={"valid":True}
             if not case or not operational["valid"]:
                 return {"ok":False,"status":"pending","message":"Current operational evidence no longer supports this learning. No write attempted."}
             if next_step is not None and (type(next_step) is not int or not 0<=next_step<len(NEXT_STEPS[case.issue])):
@@ -181,6 +201,9 @@ class Engine:
                 return {"ok":False,"status":"backup_pending","message":"Review paused until the Meko backup is verified. No learning write attempted."}
             selected=next_step if next_step is not None else payload.get("suggested_step",0)
             learning={**payload["learning"],"next_step":selected,"reviewed_by":"human","reviewed_guidance":guidance(case,selected)}
+            repaired=template.issue=="payment_order_mismatch" and self.operational.repair_receipt(payload["case_id"],tid)
+            if repaired:
+                learning["verified_action"]="Restored the missing synthetic order from exactly one verified captured payment; matched original line items and confirmed no new charge."
             if review_note: learning["review_note"]=review_note
             # A fresh check avoids duplicating an already approved reusable resolution.
             search=await self.memory.search(learning["issue"],payload["agent"],tid+"-review")
@@ -188,7 +211,7 @@ class Engine:
                 self.store.set_review(tid,"writing","pending")
                 return {"ok":False,"status":"pending","message":"Could not verify whether the learning already exists. No write attempted."}
             existing=next((r for r in search.records if is_applicable(r,case)),None)
-            if existing and (next_step is None or existing.get("next_step",0)==next_step) and (not review_note or existing.get("review_note")==review_note):
+            if existing and (next_step is None or existing.get("next_step",0)==next_step) and (not review_note or existing.get("review_note")==review_note) and (not repaired or existing.get("verified_action")==learning["verified_action"]):
                 self.store.set_review(tid,"writing","approved_existing")
                 return {"ok":True,"status":"approved_existing","message":"An applicable approved learning already exists; no duplicate write.","memory":existing}
             try:
@@ -212,6 +235,6 @@ class Engine:
             rows=[x for x in events if x["path"]==path and x["memory_mode"]==self.memory.mode]
             tokens=[x["tokens"] for x in rows if x["tokens"] is not None and x["llm_status"] in ("ok","skipped","invalid_output")]
             buckets[path]={"count":len(rows),"median_ms":round(statistics.median(x["elapsed_ms"] for x in rows),2) if rows else None,
-                           "median_tokens":statistics.median(tokens) if tokens else None,"measured_token_runs":len(tokens),"min_ms":min((x["elapsed_ms"] for x in rows),default=None),"max_ms":max((x["elapsed_ms"] for x in rows),default=None),"verified_count":sum(x["resolved"] for x in rows),"model_calls":sum(x["llm_used"] for x in rows)}
+                           "median_steps":statistics.median([x["steps"] for x in rows if "steps" in x]) if any("steps" in x for x in rows) else None,"median_tokens":statistics.median(tokens) if tokens else None,"measured_token_runs":len(tokens),"min_ms":min((x["elapsed_ms"] for x in rows),default=None),"max_ms":max((x["elapsed_ms"] for x in rows),default=None),"verified_count":sum(x["resolved"] for x in rows),"model_calls":sum(x["llm_used"] for x in rows)}
         return {"summary":buckets,"runs":[x for x in events if x["memory_mode"]==self.memory.mode]}
 
