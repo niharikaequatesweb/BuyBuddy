@@ -1,1 +1,3 @@
-verify-immediate
+verify-immediate-restored
+CHK-135F1313E0C6
+4ea3391cfc0a
