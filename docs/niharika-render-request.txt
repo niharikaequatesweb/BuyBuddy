@@ -1,2 +1,2 @@
-sync
-Authorized one-time secret sync to the existing free feature_niharika service.
+verify
+Check actual Meko and Groq, cross-agent reuse, synthetic checkout and verified snapshot on deployed Render app.
