@@ -5,6 +5,7 @@ import uuid
 import statistics
 from .cases import CASES, PLAYBOOKS, learning_for, is_applicable, infer_case, guidance, NEXT_STEPS
 from .llm import investigate
+from .operational import OperationalDB
 
 AGENTS={"finance":"Finance","technical":"Technical","logistics":"Logistics"}
 def choose_agent(text,case,category=None):
@@ -21,9 +22,30 @@ class Engine:
     def __init__(self,store,memory):
         self.store,self.memory=store,memory
         self.review_lock=asyncio.Lock()
+        self.operational=OperationalDB(store.path)
     async def chat(self,message,category=None,active_case=None,active_ticket=None):
         start=time.perf_counter()
-        case, followup=infer_case(message,active_case)
+        # Explicit order/checkout references always win over symptom-only example routing.
+        refs=re.findall(r"\b(?:CHK|ORD|SUP)-[A-Z0-9]{5,12}\b|\bBB-\d{4}\b",message.upper())
+        if len(set(refs))>1:
+            return {"kind":"clarification","reply":"Please provide only one demo order, checkout or support reference."}
+        ref=refs[0] if refs else None
+        if not ref and active_case and active_case not in CASES:
+            ref=active_case
+        if ref:
+            record=self.operational.resolve(ref)
+            if not record:
+                return {"kind":"clarification","reply":"I found no matching synthetic order or checkout. Please check the reference in the demo order list."}
+            template=CASES.get(record["template_id"] or "BB-1003")
+            case,followup=template,not refs and bool(active_case)
+        else:
+            case,followup=infer_case(message,active_case)
+            ref=case.id if case else None
+        template=case
+        if case:
+            case,operational=self.operational.grounded_case(ref,case)
+            if not case:
+                return {"kind":"clarification","reply":"No operational evidence is available for that synthetic case."}
         if case is None:
             return {"kind":"clarification","reply":"Tell me whether your issue is a payment, refund, dispute, checkout or delivery problem, or choose a synthetic case. Never share real payment details."}
         # A dissatisfied customer is not a fresh investigation and should not
@@ -56,12 +78,19 @@ class Engine:
             if claim and reported_count is None:reported_count=int(claim.group(1))
 
         first=await self.memory.search(case.issue,primary,tid+"-"+primary)
-        matched=next((r for r in first.records if is_applicable(r,case)),None) if first.status=="ok" else None
+        matched=next((r for r in first.records if is_applicable(r,case)),None) if first.status=="ok" and operational["valid"] else None
         events.append({"agent":primary,"action":"Search memory and policies","status":("match" if matched else "miss") if first.status=="ok" else "error","policy_hits":first.policy_hits,"policy_refs":first.policy_refs})
+        for specialist in dict.fromkeys((primary,template.agent,template.handoff,*template.collaborators)):
+            if specialist:
+                data=operational["by_agent"][specialist]
+                events.append({"agent":specialist,"action":"Read-only SQLite: "+", ".join(data["tables"]),"status":"verified" if operational["valid"] else "error","data_source":"sqlite"})
         llm={"used":False,"status":"skipped","tokens":0,"summary":None}
         review=False
         collaboration=None
-        if first.status!="ok":
+        if not operational["valid"]:
+            path="retrieval_error"
+            answer="Current operational records do not support the expected resolution. A specialist must investigate the discrepancy. No action or memory write has been authorized."
+        elif first.status!="ok":
             path="retrieval_error"
             answer="Shared memory could not be verified. The case is paused rather than pretending this was a memory miss. "+(first.error or "")
         elif matched:
@@ -86,18 +115,15 @@ class Engine:
                     answer=case.response
                     break
             if path=="first_time":
-                if case.issue=="paid_order_unshipped":
-                    for specialist,evidence in (("finance",case.evidence[0]),("technical",case.evidence[1]),("logistics",case.evidence[2]+"; "+case.evidence[3])):
-                        events.append({"agent":specialist,"action":"Read-only fixture check: "+evidence,"status":"verified"})
                 llm=await investigate(case)
                 events.append({"agent":primary,"action":"Investigate fresh synthetic evidence","status":"verified" if case.verified else "escalated"})
                 answer=case.response
                 review=True
-                self.store.ticket(tid,{"case_id":case.id,"agent":primary,"memory_mode":self.memory.mode,"conversation_id":first.conversation_id,
+                self.store.ticket(tid,{"case_id":case.id,"template_id":template.id,"agent":primary,"memory_mode":self.memory.mode,"conversation_id":first.conversation_id,
                     "learning":learning_for(case,primary,tid),"human_required":not case.verified,"suggested_step":llm.get("choice",0)})
         if path=="memory" and not case.verified:
             review=True
-            self.store.ticket(tid,{"case_id":case.id,"agent":primary,"memory_mode":self.memory.mode,"conversation_id":first.conversation_id,
+            self.store.ticket(tid,{"case_id":case.id,"template_id":template.id,"agent":primary,"memory_mode":self.memory.mode,"conversation_id":first.conversation_id,
                 "learning":learning_for(case,primary,tid),"human_required":True})
         # Memory reuse never bypasses current-case guardrails.
         if path!="retrieval_error" and not case.verified:
@@ -105,6 +131,9 @@ class Engine:
         if path!="retrieval_error":
             choice=matched.get("next_step",0) if matched else llm.get("choice",0)
             answer += " Next step: "+guidance(case,choice)
+            rec=operational["record"]
+            answer += f" Verified demo checkout: {rec['checkout_id']} (INR {rec['amount']:,})."
+            if rec["order_id"]: answer+=f" Order: {rec['order_id']}."
             if reported_count and reported_count!=2:
                 answer=f"You reported being charged {reported_count} times. This synthetic record confirms only two captured charges; the additional charge or charges are unverified. Is the additional entry pending or completed? A human reviewer must reconcile the discrepancy. No refund has been issued."
                 events.append({"agent":primary,"action":"Customer report differs from fixture evidence; escalate discrepancy","status":"escalated"})
@@ -115,7 +144,7 @@ class Engine:
         self.store.add_metric(tid,metric)
         result={"kind":"case","ticket_id":tid,"case_id":case.id,"agent":primary,"collaboration":collaboration,
             "path":path,"reply":answer,"evidence":list(case.evidence),"events":events,"memory":matched,
-            "review_pending":review,"human_required":not case.verified,"review_record":learning_for(case,primary,tid) if review else None,
+            "operational":operational,"review_pending":review,"human_required":not case.verified or path=="retrieval_error","review_record":learning_for(case,primary,tid) if review else None,
             "llm":llm,"metrics":metric,"followup":followup,"synthetic":True,"next_steps":list(NEXT_STEPS[case.issue]),"suggested_step":llm.get("choice",0),"reported_charge_count":reported_count}
         self.store.save_investigation(tid,result)
         return result
@@ -130,7 +159,10 @@ class Engine:
                 return {"ok":True,"status":"rejected","message":"Rejected; no learning stored."}
             if not verified:
                 return {"ok":False,"status":"pending","message":"Reviewer must confirm the mock evidence before approval; no real action is authorized."}
-            case=CASES[payload["case_id"]]
+            template=CASES.get(payload.get("template_id",payload["case_id"]))
+            case,operational=self.operational.grounded_case(payload["case_id"],template) if template else (None,None)
+            if not case or not operational["valid"]:
+                return {"ok":False,"status":"pending","message":"Current operational evidence no longer supports this learning. No write attempted."}
             if next_step is not None and (type(next_step) is not int or not 0<=next_step<len(NEXT_STEPS[case.issue])):
                 return {"ok":False,"status":"pending","message":"Choose a supported next step."}
             if review_note:
@@ -148,7 +180,7 @@ class Engine:
             if search.status!="ok":
                 self.store.set_review(tid,"writing","pending")
                 return {"ok":False,"status":"pending","message":"Could not verify whether the learning already exists. No write attempted."}
-            existing=next((r for r in search.records if is_applicable(r,CASES[payload["case_id"]])),None)
+            existing=next((r for r in search.records if is_applicable(r,case)),None)
             if existing and (next_step is None or existing.get("next_step",0)==next_step) and (not review_note or existing.get("review_note")==review_note):
                 self.store.set_review(tid,"writing","approved_existing")
                 return {"ok":True,"status":"approved_existing","message":"An applicable approved learning already exists; no duplicate write.","memory":existing}

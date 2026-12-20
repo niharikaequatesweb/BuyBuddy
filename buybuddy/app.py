@@ -3,10 +3,10 @@ import hmac
 import os
 from pathlib import Path
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import FastAPI, HTTPException, Header, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from typing import Literal
 from .cases import CASES, TECH_METADATA
 from .store import Store
@@ -27,9 +27,16 @@ def create_app(store_path=None,memory=None):
     class ChatInput(BaseModel):
         message: str=Field(min_length=1,max_length=500)
         category: Literal["finance","technical","logistics"]|None=None
-        active_case: str|None=Field(default=None,max_length=7)
+        active_case: str|None=Field(default=None,max_length=24)
         active_ticket: str|None=Field(default=None,max_length=12)
         customer_view: bool=False
+    class CartItem(BaseModel):
+        model_config=ConfigDict(extra="forbid")
+        product_id: str=Field(min_length=1,max_length=20)
+        quantity: int=Field(ge=1,le=10,strict=True)
+    class CheckoutInput(BaseModel):
+        model_config=ConfigDict(extra="forbid")
+        items: list[CartItem]=Field(min_length=1,max_length=10)
     class ReviewInput(BaseModel):
         approve: bool
         verified: bool=False
@@ -56,6 +63,23 @@ def create_app(store_path=None,memory=None):
     @app.get("/api/cases")
     def cases():
         return [{"id":c.id,"issue":c.issue,"agent":c.agent, **TECH_METADATA.get(c.id,{"title":c.issue.replace("_"," ").title(),"priority":"standard","variant":"example","example":c.issue.replace("_"," ")})} for c in CASES.values()]
+    @app.get("/api/products")
+    def products():
+        return engine.operational.catalog()
+    @app.get("/api/operations/counts")
+    def operational_counts():
+        return engine.operational.counts()
+    @app.get("/api/orders")
+    def orders(q:str=Query(default="",max_length=40),limit:int=Query(default=20,ge=1,le=50),offset:int=Query(default=0,ge=0,le=100000)):
+        return engine.operational.order_list(q,limit,offset)
+    @app.post("/api/checkout/simulate")
+    def simulate_checkout(payload:CheckoutInput,x_review_token:str|None=Header(default=None)):
+        # Live mode keeps server-side demo writes behind the existing token.
+        protect(x_review_token)
+        try:
+            return engine.operational.simulate([item.model_dump() for item in payload.items])
+        except ValueError as exc:
+            raise HTTPException(400,str(exc)) from None
     @app.post("/api/chat")
     async def chat(payload:ChatInput,x_review_token:str|None=Header(default=None)):
         if provider.mode=="meko" or os.getenv("LLM_API_KEY","").strip(): protect(x_review_token)
