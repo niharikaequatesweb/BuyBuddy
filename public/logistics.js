@@ -2,41 +2,24 @@ const kpis=document.getElementById("logisticsKpis"),messages=document.getElement
 function add(text,who="agent"){const n=document.createElement("div");n.className="agent-message"+(who==="user"?" user":"");n.textContent=text;messages.appendChild(n);messages.scrollTop=messages.scrollHeight}
 async function load(){try{const s=await api("/api/logistics/summary");const a=[["Total orders",s.total_orders],["Awaiting dispatch",s.awaiting_dispatch],["In transit",s.in_transit],["Delivered",s.delivered],["Delayed",s.delayed],["Returns pending",s.returns_pending],["Inspection approved",s.inspections_approved],["Refunded",s.refunded]];kpis.innerHTML=a.map(([l,v])=>'<article class="logistics-kpi"><span>'+l+'</span><strong>'+Number(v||0)+'</strong></article>').join("")}catch(e){kpis.textContent="Could not load metrics. Check database connection."}}
 form.addEventListener("submit",async e=>{e.preventDefault();const message=input.value.trim();if(!message)return;add(message,"user");input.value="";const b=form.querySelector("button");b.disabled=true;try{const r=await api("/api/logistics/agent",{method:"POST",body:JSON.stringify({message})});add(r.reply||"Completed.");if(r.order)await loadOrders();await load()}catch(e){add(e.message)}finally{b.disabled=false;input.focus()}});
-trackForm.addEventListener("submit",async e=>{e.preventDefault();const t=trackInput.value.trim();try{const o=await api("/api/logistics/tracking/"+encodeURIComponent(t));drawTrackingMap(o)}catch(e){trackResult.textContent=e.message}});
+trackForm.addEventListener("submit",async e=>{e.preventDefault();const awb=trackInput.value.trim();trackResult.textContent="Fetching live tracking from Shiprocket…";try{const result=await api("/api/logistics/shiprocket/track/"+encodeURIComponent(awb));renderRealTracking(result)}catch(e){trackResult.textContent=e.message;document.getElementById("trackingEvents").textContent="No tracking events available. Confirm the AWB and Shiprocket API credentials."}});
 add("Hi! I’m the BuyBuddy Logistics Agent. Ask for help, a summary, an order status or the seven-day return policy.");load();document.getElementById("logisticsRefresh").addEventListener("click",load);
 
-// Demo map: sample route only; no real courier GPS is connected.
-let deliveryMap, routeLine, deliveryMarker;
-const demoRoute = [
-  [26.9124,75.7873], // Demo dispatch hub: Jaipur
-  [26.7070,75.9000], // Simulated transit point
-  [26.4499,74.6399]  // Demo delivery area: Ajmer
-];
-function drawTrackingMap(order) {
+
+let realMap, realMarkers=[];
+function renderRealTracking(data) {
+  const safe=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const events=Array.isArray(data.events)?data.events:[];
+  trackResult.textContent="AWB "+data.awb+" · "+(data.courier||"Courier not reported")+" · "+(data.currentStatus||"Status unavailable")+(data.estimatedDelivery?" · Estimated delivery: "+data.estimatedDelivery:"");
+  const list=document.getElementById("trackingEvents");
+  list.innerHTML=events.length?'<h4>Courier scan history</h4>'+events.map(e=>'<article class="tracking-event"><strong>'+safe(e.status)+'</strong><span>'+safe(e.location||"Location not provided")+'</span><time>'+safe(e.date||"Time not provided")+'</time></article>').join(""):'<p class="logistics-hint">Shiprocket returned no scan history yet. Check again after the courier scans the parcel.</p>';
+  const coords=events.filter(e=>Number.isFinite(e.latitude)&&Number.isFinite(e.longitude)&&Math.abs(e.latitude)<=90&&Math.abs(e.longitude)<=180);
   const mapEl=document.getElementById("trackingMap");
-  if(!mapEl || typeof L==="undefined") {
-    if(mapEl) mapEl.textContent="Map library could not load. Please refresh the page.";
-    return;
-  }
-  if(!deliveryMap) {
-    deliveryMap=L.map(mapEl).setView(demoRoute[1],8);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{
-      maxZoom:19,
-      attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-    }).addTo(deliveryMap);
-    routeLine=L.polyline(demoRoute,{color:"#8b4229",weight:5,opacity:.8,dashArray:"9 8"}).addTo(deliveryMap);
-    L.marker(demoRoute[0]).addTo(deliveryMap).bindPopup("Demo dispatch hub");
-    L.marker(demoRoute[2]).addTo(deliveryMap).bindPopup("Demo delivery area");
-    deliveryMap.fitBounds(routeLine.getBounds(),{padding:[24,24]});
-  }
-  const status=String(order.status||"").toUpperCase();
-  const point=status==="DELIVERED"?demoRoute[2]:
-    (["IN_TRANSIT","SHIPPED"].includes(status)?demoRoute[1]:demoRoute[0]);
-  if(deliveryMarker) deliveryMap.removeLayer(deliveryMarker);
-  deliveryMarker=L.marker(point).addTo(deliveryMap)
-    .bindPopup("Order #"+order.id+" · "+status.replaceAll("_"," ")).openPopup();
-  document.getElementById("trackingResult").textContent=
-    "Order "+order.id+" · "+status.replaceAll("_"," ")+" · "+(order.carrier||"BuyBuddy demo carrier")+
-    (order.delay_alert?" · "+order.delay_alert:"")+" · Demo route shown on map.";
-  setTimeout(()=>deliveryMap.invalidateSize(),120);
+  if(!coords.length){if(realMap){realMap.remove();realMap=null;}mapEl.innerHTML='<div class="map-no-location">Shiprocket has not supplied GPS coordinates for this shipment. Verified courier scan locations are shown above.</div>';return;}
+  if(typeof L==="undefined"){mapEl.textContent="Map library could not load.";return;}
+  if(!realMap){mapEl.innerHTML="";realMap=L.map(mapEl);L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(realMap);}
+  realMarkers.forEach(m=>realMap.removeLayer(m));realMarkers=[];
+  coords.forEach((e,i)=>{const m=L.marker([e.latitude,e.longitude]).addTo(realMap).bindPopup(safe(e.status)+" · "+safe(e.location));realMarkers.push(m);});
+  const bounds=L.latLngBounds(coords.map(e=>[e.latitude,e.longitude]));realMap.fitBounds(bounds,{padding:[25,25],maxZoom:12});
+  setTimeout(()=>realMap.invalidateSize(),100);
 }
