@@ -1,2 +1,2 @@
-connectivity
-Verify configured Meko datapack reads and Groq inference only; no approved memory writes. Do not retry any uncertain prior write.
+resume
+Connectivity verified on protected CI. Verify prior Finance learning without duplication and run the fresh Finance-to-Logistics pair on the dedicated private synthetic datapack.
