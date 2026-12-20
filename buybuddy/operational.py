@@ -164,6 +164,8 @@ class OperationalDB:
             purchased=db.execute('SELECT product_id,quantity,unit_price FROM order_items WHERE order_id=? ORDER BY product_id',(receipt['order_id'],)).fetchall()
             payments=self._rows(db,'SELECT * FROM payments WHERE checkout_id=?',record['checkout_id'])
             if not items or [dict(r) for r in items]!=[dict(r) for r in purchased] or len(payments)!=1 or payments[0]['status']!='CAPTURED' or payments[0]['authorization']!='VERIFIED' or payments[0]['amount']!=record['amount'] or record['order_status']!='CONFIRMED':return None
+            if sum(r["quantity"]*r["unit_price"] for r in items)!=record["amount"]:return None
+            if db.execute("SELECT 1 FROM refunds WHERE payment_id=?",(payments[0]["payment_id"],)).fetchone():return None
             if not db.execute('SELECT 1 FROM shipments WHERE order_id=?',(receipt['order_id'],)).fetchone():return None
             return dict(receipt)
     def customer_orders(self,customer_id,samples=()):

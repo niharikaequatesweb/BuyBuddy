@@ -145,6 +145,12 @@ class Engine:
             action=self.operational.restore_paid_order(operational["record"]["checkout_id"],customer_session,tid)
             action=self.operational.repair_receipt(ref,tid) if action and action["ticket_id"]==tid else None
             if action:
+                if path=="memory" and not matched.get("verified_action"):
+                    # Earlier read-only learnings are valid search hits, but the first
+                    # actual repair still needs a human-approved durable outcome.
+                    review=True
+                    self.store.ticket(tid,{"case_id":case.id,"template_id":template.id,"agent":primary,"memory_mode":self.memory.mode,"conversation_id":first.conversation_id,
+                        "learning":learning_for(case,primary,tid),"human_required":False,"suggested_step":matched.get("next_step",0)})
                 events.append({"agent":"technical","action":"Recreate missing order; independently verify order, items and payment","status":"verified"})
                 answer=f"I restored your missing demo order {action['order_id']} using the payment already captured. No new charge was made. Your order is confirmed and ready for dispatch processing."
             else:

@@ -81,3 +81,15 @@ class RepairTests(unittest.TestCase):
         self.assertIsNone(self.a.get("/api/customer/orders").json()["orders"][0]["order_id"])
         sample=next(x for x in self.a.get("/api/customer/orders").json()["samples"] if not x["order_id"] and any(p["status"]=="CAPTURED" for p in x["payments"]))
         self.assertNotIn("corrective_action",self.chat(self.a,sample["checkout_id"],"Payment deducted but no order"))
+
+
+    def test_read_only_learning_is_upgraded_after_real_repair(self):
+        old=self.a.post("/api/chat",headers=self.headers,json={"message":"BB-1001","category":"finance"}).json()
+        self.assertTrue(self.a.post("/api/review/"+old["ticket_id"],headers=self.headers,json={"approve":True,"verified":True}).json()["ok"])
+        repair=self.chat(self.a,self.checkout(self.a),"Technical checkout failed after payment")
+        self.assertEqual(repair["corrective_action"]["status"],"completed")
+        row=next(x for x in self.a.get("/api/investigations",headers=self.headers).json() if x["ticket_id"]==repair["ticket_id"])
+        self.assertTrue(row["review_pending"])
+        approved=self.a.post("/api/review/"+repair["ticket_id"],headers=self.headers,json={"approve":True,"verified":True}).json()
+        self.assertTrue(approved["ok"],approved)
+        self.assertIn("verified_action",approved["memory"])
