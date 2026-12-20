@@ -1,0 +1,42 @@
+name: Niharika - protected Render sync and verification
+on:
+  push:
+    branches: [feature_niharika]
+    paths: [docs/niharika-render-request.txt]
+permissions:
+  contents: read
+concurrency:
+  group: niharika-render-protected
+  cancel-in-progress: false
+jobs:
+  render:
+    if: github.repository == 'niharikaequatesweb/BuyBuddy' && github.ref == 'refs/heads/feature_niharika'
+    environment: niharika-private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: mode
+        name: Validate requested operation
+        run: |
+          mode=$(head -n 1 docs/niharika-render-request.txt)
+          case "$mode" in sync|verify|verify-restored) ;;
+          *) exit 1;; esac
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+      - name: Direct protected secret synchronization
+        if: steps.mode.outputs.mode == 'sync'
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          MEKO_API_KEY: ${{ secrets.MEKO_API_KEY }}
+          MEKO_DATAPACK_ID: ${{ secrets.MEKO_DATAPACK_ID }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
+        run: python3 scripts/sync_render_secrets.py
+      - name: Protected live verification
+        if: steps.mode.outputs.mode != 'sync'
+        env:
+          REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
+        run: python3 scripts/verify_render_meko.py

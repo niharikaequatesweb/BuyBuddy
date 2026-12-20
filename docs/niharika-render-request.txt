@@ -1,0 +1,2 @@
+sync
+Authorized one-time secret sync to the existing free feature_niharika service.
