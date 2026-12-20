@@ -96,7 +96,7 @@ class OperationalDB:
         if support_id: db.execute('INSERT INTO support_tickets VALUES (?,?,?,?)',(support_id,ref,template_id,source))
     def catalog(self):
         with closing(self.connect(True)) as db:
-            return [dict(r) for r in db.execute('SELECT p.product_id,p.name,p.description,p.price,i.available FROM products p JOIN inventory i USING(product_id) WHERE featured=1 ORDER BY product_id')]
+            return [dict(r) for r in db.execute('SELECT p.product_id,p.name,p.description,p.price,i.available FROM products p JOIN inventory i USING(product_id) ORDER BY product_id')]
     def simulate(self,items,customer_id='C-0001',issue='payment_order_mismatch'):
         # Only cart writes are allowed here. No external payment or inventory changes.
         if not items or len(items)>10: raise ValueError('Choose 1–10 demo products.')
@@ -111,7 +111,7 @@ class OperationalDB:
                 if qty[pid]>10: raise ValueError('Quantity must be 1–10 per product.')
             lines=[]
             for pid,q in qty.items():
-                row=db.execute('SELECT p.price,i.available FROM products p JOIN inventory i USING(product_id) WHERE p.product_id=? AND p.featured=1',(pid,)).fetchone()
+                row=db.execute('SELECT p.price,i.available FROM products p JOIN inventory i USING(product_id) WHERE p.product_id=?',(pid,)).fetchone()
                 if not row or q>row['available']: raise ValueError('Invalid demo product or quantity.')
                 lines.append((pid,q,row['price']))
             ref='CHK-'+uuid.uuid4().hex[:12].upper()
