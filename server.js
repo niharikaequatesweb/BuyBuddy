@@ -52,6 +52,23 @@ app.post("/api/orders/:id/ship", route(async (req, res) => {
   if (!r.rowCount) return res.status(409).json({ error: "Pack the order before dispatch." });
   res.json(r.rows[0]);
 }));
+// Clearly labelled demo tracking. These sample checkpoints are not courier/GPS data.
+app.get("/api/logistics/demo/track/:trackingNumber", route(async (req, res) => {
+  const r = await pool.query("SELECT id,status,carrier,tracking_number,shipped_at,delivered_at FROM orders WHERE UPPER(tracking_number)=UPPER($1) LIMIT 1", [req.params.trackingNumber]);
+  if (!r.rowCount) return res.status(404).json({ error: "Demo tracking number not found in BuyBuddy." });
+  const order = r.rows[0];
+  const start = new Date(order.shipped_at || Date.now());
+  const points = [
+    { status: "Shipment packed", location: "BuyBuddy fulfilment centre, Jodhpur", latitude: 26.2389, longitude: 73.0243, offset: 0 },
+    { status: "Picked up by demo courier", location: "Pali demo checkpoint", latitude: 25.7711, longitude: 73.3234, offset: 5 },
+    { status: "In transit", location: "Ajmer demo checkpoint", latitude: 26.4499, longitude: 74.6399, offset: 10 },
+    { status: order.status === "DELIVERED" ? "Delivered (demo)" : "At Jaipur demo hub", location: "Jaipur demo checkpoint", latitude: 26.9124, longitude: 75.7873, offset: 16 }
+  ];
+  const count = order.status === "DELIVERED" ? 4 : 3;
+  const events = points.slice(0,count).map(p => ({ status:p.status, location:p.location, latitude:p.latitude, longitude:p.longitude, date:new Date(start.getTime()+p.offset*60*60*1000).toISOString() }));
+  res.json({ mode:"demo", simulated:true, awb:order.tracking_number, courier:"BuyBuddy Demo Logistics", currentStatus:order.status === "DELIVERED" ? "Delivered (demo)" : "In transit (demo)", estimatedDelivery:new Date(start.getTime()+36*60*60*1000).toISOString(), events });
+}));
+
 app.post("/api/orders/:id/deliver", route(async (req, res) => {
   const r = await pool.query(
     "UPDATE orders SET status='DELIVERED', delivered_at=NOW() WHERE id::text=$1 AND UPPER(status) IN ('IN_TRANSIT','SHIPPED') RETURNING *",
