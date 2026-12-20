@@ -7,26 +7,16 @@ The current deployed database has one operational table used by this service: `o
 
 At startup, the service creates an additive `shiprocket_tracking_events` table referencing the existing `orders.id` primary key. It stores courier scan events and raw webhook payloads.
 
-## Shiprocket real tracking
-Set these secrets in Render Environment (never commit credentials):
-- `SHIPROCKET_EMAIL`: Shiprocket API user email (not necessarily the normal account login).
-- `SHIPROCKET_PASSWORD`: API user password.
-- `SHIPROCKET_WEBHOOK_SECRET`: a long random secret configured as the Shiprocket webhook security token.
+## Demo shipment tracking (no Shiprocket credentials required)
 
-The API user is created in Shiprocket under Settings > API. The backend obtains and caches the Shiprocket bearer token. Tracking is fetched from the Shiprocket AWB tracking endpoint.
+The default demonstration flow uses the existing BuyBuddy orders table and does not call Shiprocket:
+1. In Orders, mark an eligible order as packed.
+2. In Shipping & Tracking, choose **Dispatch demo shipment** to create a BuyBuddy demo tracking number.
+3. Open tracking for that order or enter the generated tracking number.
+4. The map and scan timeline show a clearly labelled simulated route through Jodhpur, Pali, Ajmer and Jaipur. These are sample checkpoints, not live courier GPS or actual courier events.
+5. Mark the order delivered only when you want to demonstrate the completed workflow.
 
-### Link a real AWB
-1. Create/book the shipment in Shiprocket using the correct customer address and parcel information.
-2. In BuyBuddy, pack the order and use **Link real AWB** to attach the AWB returned by Shiprocket.
-3. Open Shipping & Tracking and enter that AWB to fetch real tracking scans.
-4. Configure a Shiprocket webhook with URL `https://buybuddy-w0wm.onrender.com/api/courier-events`, method POST, and the same security token as `SHIPROCKET_WEBHOOK_SECRET`.
-
-The webhook endpoint deliberately avoids Shiprocket-specific terms in its path, as required by Shiprocket's webhook guidance. Webhook events update the linked BuyBuddy order status and are stored in `shiprocket_tracking_events`.
-
-### Important current limitation
-The existing BuyBuddy `orders` table does not store delivery address, recipient phone, postal code, parcel weight or dimensions. Therefore this release does **not** automatically create/book Shiprocket shipments or request pickups. Create the shipment in Shiprocket first, then link its AWB. Do not book real courier pickups until the checkout captures and validates the required delivery and parcel fields.
-
-A map marker is shown only when Shiprocket returns verified latitude/longitude. If the courier only returns scan locations and timestamps, BuyBuddy displays the real scan timeline instead of inventing a GPS position.
+No Shiprocket credentials, real pickup, customer notification or payment transfer is required for this demo. Optional Shiprocket integration code remains available for a future real-carrier setup, but it is not used by the demo tracking screen.
 
 ## Local environment
 Copy `.env.example` to `.env` and populate values locally. Never commit `.env` or API secrets.
