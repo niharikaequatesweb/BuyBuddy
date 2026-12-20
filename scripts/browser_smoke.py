@@ -1,6 +1,7 @@
 from playwright.sync_api import sync_playwright, expect
 from pathlib import Path
 import os
+import re
 root=Path(os.environ.get("SCREENSHOT_DIR", ".state/browser-screenshots"))
 root.mkdir(parents=True, exist_ok=True)
 with sync_playwright() as p:
@@ -14,10 +15,21 @@ with sync_playwright() as p:
     expect(page.locator("#mode")).to_have_text("Local demo · no Meko")
     page.get_by_role("button",name="Test connection").click()
     expect(page.locator("#toast")).to_contain_text("Local demo only")
+    expect(page.locator("#catalog-count")).to_have_text("45 of 45 synthetic scenarios")
+    page.get_by_role("button",name="Add AeroRun Sneakers to cart").click()
+    expect(page.locator("#cart-summary")).to_contain_text("1 item")
+    page.get_by_role("button",name="Simulate checkout issue").click()
+    expect(page.locator("#query")).to_have_value(re.compile("BB-1001"))
+    page.get_by_role("button",name="Clear cart").click()
+    page.get_by_label("Search scenarios").fill("TECH-1007")
+    expect(page.locator("#catalog-count")).to_have_text("1 of 45 synthetic scenarios")
+    page.locator("#catalog-results").get_by_role("button",name=re.compile("502 error applying")).click()
+    expect(page.locator("#query")).to_have_value(re.compile("BB-8007"))
+    page.get_by_label("Search scenarios").fill("")
     def scenario(name,reply):
         page.locator("#customer-tab").click()
         page.get_by_role("button",name="New conversation").click()
-        page.get_by_role("button",name=name).click()
+        page.locator("#cases").get_by_role("button",name=name).click()
         page.locator("#send").click()
         expect(page.locator("#messages")).to_contain_text(reply)
         expect(page.locator("#copilot")).to_be_hidden()
