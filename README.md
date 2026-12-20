@@ -1,25 +1,39 @@
 # BuyBuddy Logistics Agent
-This Node service uses the **existing BuyBuddy operational PostgreSQL database**. It does not create a second database and never creates/replaces the core `orders` table.
 
-## Existing schema used
-- `orders(order_id, checkout_id, status, created_at)`
-- `checkouts(checkout_id, customer_id, amount, ...)`
-- `order_items(order_id, product_id, quantity, unit_price)`
-- `products(product_id, name, ...)`
-- `shipments(shipment_id, order_id, carrier, status, estimated_date, reason)`
-- `shipment_events(event_id, shipment_id, status, event_at)`
+BuyBuddy runs on the existing PostgreSQL database and provides separate operations tabs for orders, shipping, returns/refunds and the logistics assistant.
 
-The service creates only an additive `logistics_order_meta` table, keyed to the existing `orders.order_id`, for tracking numbers, delay notes, return tags, inspection outcomes and demo refund records. Existing order/payment/checkout rows are not dropped or recreated.
+## Existing database
+The current deployed database has one operational table used by this service: `orders`. Its verified columns include `id`, customer name/email, item, quantity, prices, status, tracking number, carrier and timestamps. The service does not drop or replace this table.
 
-## Important workflow
-Orders are created through BuyBuddy checkout. The logistics page reads those orders and controls their shipment records. Packing, dispatch and delivery are simulated. Return requests require a recorded delivery event within seven days. Refunds are only demo records after approved inspection; no money is moved and no payment provider is called.
+At startup, the service creates an additive `shiprocket_tracking_events` table referencing the existing `orders.id` primary key. It stores courier scan events and raw webhook payloads.
 
-## Deploy on Render
-1. Deploy branch `feat/logistics-agent` as a Node web service.
-2. Build command: `npm install`; start command: `npm start`.
-3. Set `DATABASE_URL` to the **same existing operational database connection string** used by the BuyBuddy application.
-4. Set `DATABASE_SSL=true` if the database requires TLS (typical for hosted PostgreSQL).
-5. Do not create or attach a new Render PostgreSQL database.
-6. After deploy, open `/api/health`. It should report the existing operational database.
+## Shiprocket real tracking
+Set these secrets in Render Environment (never commit credentials):
+- `SHIPROCKET_EMAIL`: Shiprocket API user email (not necessarily the normal account login).
+- `SHIPROCKET_PASSWORD`: API user password.
+- `SHIPROCKET_WEBHOOK_SECRET`: a long random secret configured as the Shiprocket webhook security token.
 
-Do not point this service at an unrelated database: it expects the BuyBuddy operational tables listed above.
+The API user is created in Shiprocket under Settings > API. The backend obtains and caches the Shiprocket bearer token. Tracking is fetched from the Shiprocket AWB tracking endpoint.
+
+### Link a real AWB
+1. Create/book the shipment in Shiprocket using the correct customer address and parcel information.
+2. In BuyBuddy, pack the order and use **Link real AWB** to attach the AWB returned by Shiprocket.
+3. Open Shipping & Tracking and enter that AWB to fetch real tracking scans.
+4. Configure a Shiprocket webhook with URL `https://buybuddy-w0wm.onrender.com/api/courier-events`, method POST, and the same security token as `SHIPROCKET_WEBHOOK_SECRET`.
+
+The webhook endpoint deliberately avoids Shiprocket-specific terms in its path, as required by Shiprocket's webhook guidance. Webhook events update the linked BuyBuddy order status and are stored in `shiprocket_tracking_events`.
+
+### Important current limitation
+The existing BuyBuddy `orders` table does not store delivery address, recipient phone, postal code, parcel weight or dimensions. Therefore this release does **not** automatically create/book Shiprocket shipments or request pickups. Create the shipment in Shiprocket first, then link its AWB. Do not book real courier pickups until the checkout captures and validates the required delivery and parcel fields.
+
+A map marker is shown only when Shiprocket returns verified latitude/longitude. If the courier only returns scan locations and timestamps, BuyBuddy displays the real scan timeline instead of inventing a GPS position.
+
+## Local environment
+Copy `.env.example` to `.env` and populate values locally. Never commit `.env` or API secrets.
+
+## Render
+- Branch: `feat/logistics-agent`
+- Build: `npm install`
+- Start: `npm start`
+- Health: `/api/health`
+- Keep `DATABASE_URL` pointed at the existing BuyBuddy database. No replacement database is required.
