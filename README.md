@@ -242,3 +242,37 @@ Cross-agent demonstration on a fresh private test datapack:
 The PostgreSQL integration test uses a disposable database in GitHub Actions, while
 `scripts.verify_live` remains the private actual-Meko verifier. No keys or connection strings
 should be committed.
+
+### Meko artifact-backed SQLite recovery (single-writer demo)
+
+In configured Meko mode, SQLite stays the query engine; BuyBuddy uses the official Meko
+Datapack REST artifact API to store compressed consistent SQLite backups, named by
+namespace and UTC timestamp. The snapshot includes all seeded and simulated operational
+rows, investigation history, metrics, and review audit. Uploads are content-addressed,
+read back and checked by SHA-256; a private HMAC signing key binds a snapshot to its
+namespace. Startup discovers the latest snapshot using the artifact listing, verifies
+signature, SQLite integrity and foreign keys, and restores only into a missing local file.
+A failed retrieval or corrupt snapshot blocks startup instead of silently reseeding.
+A competing remote writer blocks sync; reconcile before proceeding. Keep one web instance
+and one writer per namespace; do not use the CI namespace for a deployed service.
+
+Use `MEMORY_MODE=meko`, the existing Meko credentials and reviewer token, plus
+`MEKO_SNAPSHOT_ENABLED=true` (default) and a unique `MEKO_SNAPSHOT_NAMESPACE`.
+Optionally set a stable `MEKO_SNAPSHOT_SIGNING_KEY` (otherwise uses REVIEW_TOKEN);
+keep it private and stable across deploys or old backups cannot be verified.
+Leave DATABASE_URL unset for this mode. The copilot storage panel shows the last
+verified snapshot, sync result, restored state, count and SHA-256; authorized employees
+can manually sync before a restart. Automatic snapshots run every 5 minutes while the
+service runs, plus a best-effort graceful-shutdown flush. A crash/spin-down before a
+successful sync can lose unsynchronized mutations; this is backup/recovery, not a
+transactional remote database. Free Meko artifacts can expire after inactivity;
+limits are bounded to 40 snapshots per namespace and 900 KB compressed per file.
+No plan upgrades or paid infrastructure are requested. Do not store actual customer data.
+
+For a newly approved synthetic learning, a reviewer may explicitly opt into one-way
+promotion to Meko shared knowledge. A successful private write is not treated as a confirmed
+promotion unless the provider confirms the exact ID; no automatic promotion of old memories.
+
+Protected CI mode `storage` performs a real artifact upload, verifies list and readback,
+restores the exact synthetic checkout in a new SQLite file, and tests deduplication.
+It uses only the dedicated CI namespace `buybuddy-niharika-ci`.

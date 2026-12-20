@@ -170,6 +170,23 @@ class MekoMemory:
             if not ref and not (isinstance(result,dict) and result.get("success") is True):
                 raise RuntimeError("Meko write outcome unconfirmed; inspect the portal before retrying.")
             return {"provider_ref":ref,"source":"meko"}
+    async def promote(self,provider_ref):
+        # Only called after an explicit reviewer promotion opt-in for this exact learning.
+        import uuid
+        try:
+            if str(uuid.UUID(provider_ref))!=provider_ref.lower(): raise ValueError()
+            async with httpx.AsyncClient(timeout=20,follow_redirects=False,
+                    headers={"Authorization":f"Bearer {self.key}","User-Agent":"BuyBuddy-Synthetic/1.0"}) as client:
+                response=await client.post("https://api.mekodata.ai/api/v1/promote-memories",
+                    json={"datapack_id":self.datapack,"memory_ids":[provider_ref]})
+                response.raise_for_status()
+                data=response.json()["data"]
+                if provider_ref in data.get("inserted_ids",[])+data.get("updated_ids",[]):
+                    return "promoted"
+        except Exception:
+            pass
+        return "unconfirmed"
+
     async def check(self):
         try:
             async with self.session() as session:

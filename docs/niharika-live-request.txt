@@ -1,2 +1,2 @@
-existing
-Read back existing approved Finance memories from both agents; never write or delete approved learning.
+storage
+Verify Meko artifact-backed SQLite recovery in separate synthetic CI namespace.

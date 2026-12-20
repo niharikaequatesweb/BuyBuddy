@@ -52,8 +52,8 @@ def safe_report(output, resume=False):
 
 def main():
     mode = Path("docs/niharika-live-request.txt").read_text().splitlines()[0].strip()
-    if mode not in {"connectivity", "full", "resume", "existing"}:
-        raise SystemExit("Invalid test request. Choose connectivity, full, resume or existing.")
+    if mode not in {"connectivity", "full", "resume", "existing", "storage"}:
+        raise SystemExit("Invalid test request. Choose connectivity, full, resume, existing or storage.")
     missing = [name for name in REQUIRED if not os.getenv(name, "").strip()]
     if missing:
         raise SystemExit("Missing environment secret names: " + ", ".join(missing))
@@ -61,6 +61,24 @@ def main():
         raise SystemExit("Invalid live Meko configuration.")
     if os.getenv("LLM_BASE_URL") not in ALLOWED_LLM:
         raise SystemExit("LLM endpoint must be the official Groq or OpenAI HTTPS API.")
+    if mode == "storage":
+        try:
+            run=subprocess.run([sys.executable,"-m","scripts.verify_meko_storage"],capture_output=True,text=True,timeout=240)
+        except subprocess.TimeoutExpired:
+            raise SystemExit("Storage verification timed out; inspect datapack before retrying.")
+        allowed={"PASS: synthetic SQLite checkout created.",
+                 "PASS: Meko artifact upload, SHA-256 readback and listing verified.",
+                 "PASS: fresh SQLite process recovered the exact checkout and verified current query evidence.",
+                 "PASS: unchanged snapshot reused without duplicate upload."}
+        lines=set(run.stdout.splitlines())
+        for line in run.stdout.splitlines():
+            if line in allowed: print(line)
+        if run.returncode or not allowed<=lines:
+            for line in run.stderr.splitlines():
+                if re.fullmatch(r"FAIL: (Meko artifact API returned HTTP [0-9]{3}|Unrecognized artifact list response|Unexpected Meko artifact response|Meko artifact connection or response failed|Malformed artifact listing|Snapshot listing hash missing|Snapshot signature mismatch; check namespace and signing key|Remote snapshot changed; restart or reconcile before syncing|Uploaded snapshot not yet discoverable|Artifact upload hash not verified|Artifact bytes missing or oversized|Artifact checksum mismatch|Latest verified snapshot not restored|Duplicate upload not avoided|Snapshot schema or database integrity invalid|Snapshot relational integrity invalid|SQLite backup failed; local state remains intact\.)",line):
+                    print(line)
+            raise SystemExit("Live storage verification did not pass; do not blindly retry an uncertain write.")
+        return
     if mode == "existing":
         # Dedicated synthetic readback only: this script emits fixed case IDs and timings.
         try:

@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import hmac
 import os
 from pathlib import Path
@@ -13,17 +14,48 @@ from .store import Store
 from .memory import LocalMemory, MekoMemory
 from .engine import Engine
 from .llm import investigate
+from .snapshots import MekoArtifacts, SnapshotManager, SnapshotError
+from .database import is_postgres
 
 ROOT=Path(__file__).resolve().parent.parent
 load_dotenv(ROOT/".env")
-def create_app(store_path=None,memory=None):
+def create_app(store_path=None,memory=None,snapshot_manager=None):
     mode=os.getenv("MEMORY_MODE","local").lower()
     if mode not in {"local","meko"}:raise RuntimeError("MEMORY_MODE must be local or meko")
-    store=Store(store_path or os.getenv("DATABASE_URL") or os.getenv("STATE_DB",str(ROOT/".state/buybuddy.sqlite3")))
+    target=store_path or os.getenv("DATABASE_URL") or os.getenv("STATE_DB",str(ROOT/".state/buybuddy.sqlite3"))
+    snapshots=snapshot_manager
+    snapshot_requested=(mode=="meko" and os.getenv("MEKO_SNAPSHOT_ENABLED","true").lower()=="true")
+    snapshot_credentials=all(os.getenv(k,"").strip() for k in ("MEKO_API_KEY","MEKO_DATAPACK_ID","REVIEW_TOKEN"))
+    if snapshots is None and store_path is None and snapshot_requested and snapshot_credentials:
+        if is_postgres(target):
+            raise RuntimeError("Meko SQLite snapshots require STATE_DB, not DATABASE_URL")
+        snapshots=SnapshotManager(target,MekoArtifacts(os.environ["MEKO_API_KEY"],os.environ["MEKO_DATAPACK_ID"]),
+                                  os.getenv("MEKO_SNAPSHOT_NAMESPACE","buybuddy-niharika"),os.getenv("MEKO_SNAPSHOT_SIGNING_KEY") or os.environ["REVIEW_TOKEN"])
+    if snapshots:
+        # An unavailable/corrupt newest backup must not turn into a fresh seed.
+        snapshots.initialize()
+    store=Store(target)
     provider=memory or (MekoMemory(os.getenv("MEKO_URL","https://mcp.mekodata.ai/mcp"),os.getenv("MEKO_API_KEY",""),os.getenv("MEKO_DATAPACK_ID","")) if mode=="meko" else LocalMemory(store))
     engine=Engine(store,provider)
-    app=FastAPI(title="BuyBuddy",version="1.0.0")
+    async def auto_sync():
+        while True:
+            await asyncio.to_thread(snapshots.sync)
+            await asyncio.sleep(snapshots.interval)
+    @asynccontextmanager
+    async def lifespan(app):
+        task=asyncio.create_task(auto_sync()) if snapshots else None
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
+                try: await task
+                except asyncio.CancelledError: pass
+                # Best-effort flush on graceful shutdown; crashes can still lose unflushed changes.
+                await asyncio.to_thread(snapshots.sync,True)
+    app=FastAPI(title="BuyBuddy",version="1.0.0",lifespan=lifespan)
     app.state.engine=engine
+    app.state.snapshots=snapshots
     app.mount("/static",StaticFiles(directory=ROOT/"static"),name="static")
     class ChatInput(BaseModel):
         message: str=Field(min_length=1,max_length=500)
@@ -43,6 +75,7 @@ def create_app(store_path=None,memory=None):
         verified: bool=False
         next_step: int|None=None
         review_note: str|None=Field(default=None,max_length=240)
+        promote_shared: bool=False
     def requires_token():
         return provider.mode=="meko" or bool(os.getenv("REVIEW_TOKEN","")) or bool(os.getenv("LLM_API_KEY","").strip())
     def authorized(token):
@@ -57,7 +90,7 @@ def create_app(store_path=None,memory=None):
     def config():
         return {"memory_mode":provider.mode,"llm_configured":bool(os.getenv("LLM_API_KEY")),
                 "review_token_required":requires_token(),"synthetic_only":True,
-                "operational_backend":store.backend,"meko_credentials_configured":bool(os.getenv("MEKO_API_KEY") and os.getenv("MEKO_DATAPACK_ID"))}
+                "snapshot_enabled":bool(snapshots),"operational_backend":store.backend,"meko_credentials_configured":bool(os.getenv("MEKO_API_KEY") and os.getenv("MEKO_DATAPACK_ID"))}
     @app.post("/api/check")
     async def check(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)
@@ -99,7 +132,19 @@ def create_app(store_path=None,memory=None):
     @app.post("/api/review/{ticket_id}")
     async def review(ticket_id:str,payload:ReviewInput,x_review_token:str|None=Header(default=None)):
         protect(x_review_token)
-        return await engine.review(ticket_id,payload.approve,payload.verified,payload.next_step,payload.review_note)
+        return await engine.review(ticket_id,payload.approve,payload.verified,payload.next_step,payload.review_note,payload.promote_shared)
+    @app.get("/api/storage")
+    def storage(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        if snapshots:return snapshots.status()
+        return {"enabled":False,"state":"not_configured" if snapshot_requested else "disabled",
+                "message":"Meko backups are not enabled. SQLite is local and may reset on free Render.",
+                "operational_backend":store.backend}
+    @app.post("/api/storage/sync")
+    async def sync_storage(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        if snapshots is None:raise HTTPException(409,"Meko snapshot storage is not enabled.")
+        return await asyncio.to_thread(snapshots.sync,True)
     @app.get("/api/investigations")
     def investigations(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)

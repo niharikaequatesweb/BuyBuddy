@@ -148,7 +148,7 @@ class Engine:
             "llm":llm,"metrics":metric,"followup":followup,"synthetic":True,"next_steps":list(NEXT_STEPS[case.issue]),"suggested_step":llm.get("choice",0),"reported_charge_count":reported_count}
         self.store.save_investigation(tid,result)
         return result
-    async def review(self,tid,approve,verified,next_step=None,review_note=None):
+    async def review(self,tid,approve,verified,next_step=None,review_note=None,promote_shared=False):
         async with self.review_lock:
             payload,state=self.store.read_ticket(tid)
             if payload is None: return {"ok":False,"status":"missing","message":"Unknown ticket."}
@@ -189,9 +189,15 @@ class Engine:
             except Exception:
                 self.store.set_review(tid,"writing","write_uncertain")
                 return {"ok":False,"status":"write_uncertain","message":"Learning write not confirmed. Inspect the Meko portal before another attempt."}
+            if promote_shared and self.memory.mode=="meko":
+                # Promotion is one-way; no retry if the provider response is uncertain.
+                try:
+                    result["promotion_status"]=await self.memory.promote(result.get("provider_ref"))
+                except Exception:
+                    result["promotion_status"]="unconfirmed"
             self.store.record_learning(learning,result,self.memory.mode)
             self.store.set_review(tid,"writing","approved")
-            return {"ok":True,"status":"approved","message":"Approved reusable learning stored in "+self.memory.mode+".","memory":{**learning,**result}}
+            return {"ok":True,"status":"approved","message":"Approved reusable learning stored in "+self.memory.mode+"."+(" Shared knowledge promotion: "+result["promotion_status"]+"." if "promotion_status" in result else ""),"memory":{**learning,**result}}
     def metrics(self):
         events=self.store.metrics()
         buckets={}
