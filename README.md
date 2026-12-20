@@ -205,3 +205,7 @@ state archive. No credentials or benchmark claims are committed. The model can
 choose safe, evidence-referenced guidance but cannot mutate payment or order state.
 Memory reuse applies reviewer-selected guidance and validates current case conditions.
 Human observations are displayed as non-executable context, not model instructions.
+
+### Expanded synthetic scenario library
+
+The `feature_niharika` integration adapts all 32 technical ticket examples from Dev Lohani's `feat_stage/devlohani` branch into the existing shared `BuyBuddy/v1` model (45 total fixtures, 15 issue types). The original TECH IDs are shown for attribution and traceability; use the corresponding BB-8xxx ID in chat. The Mini Store simulates a checkout issue without creating orders or collecting payment. The searchable scenario library supports all three agents and priorities. Technical runbooks are in `data/knowledge-base/support-policies.md`; update the private demo knowledge base manually if desired. No live memory is bulk-approved, no real infrastructure is modified, and all metrics use measured server time and reported token usage. Run `python -m unittest discover -s tests -v` for isolated synthetic coverage.

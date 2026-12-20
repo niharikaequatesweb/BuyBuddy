@@ -33,7 +33,7 @@ $("chat-form").addEventListener("submit",async e=>{
  try{const data=await api("/api/chat","POST",{message,category:null,active_case:activeCase,active_ticket:lastTicket,customer_view:true});pending.remove();
  bubble("assistant",data.path==="retrieval_error"?"We couldn't verify this case right now. Please try again later.":data.reply,"BuyBuddy Assistant");
  if(data.kind==="case"){selectedId=data.ticket_id;lastTicket=data.ticket_id;activeCase=data.case_id;customerStatus(data);if(!config.review_token_required||employeeToken)await refreshQueue(false);}else if(data.feedback_recorded){customerStatus(data);if(!config.review_token_required||employeeToken)await refreshQueue(false);}}
- catch(err){pending.remove();bubble("assistant",config.review_token_required&&!employeeToken?"This private demo requires an employee token. Unlock Finance copilot first.":"I couldn't complete this request. Please try again.","BuyBuddy Assistant")}
+ catch(err){pending.remove();bubble("assistant",config.review_token_required&&!employeeToken?"This private demo requires an employee token. Unlock Agent copilot first.":"I couldn't complete this request. Please try again.","BuyBuddy Assistant")}
  finally{busy=false;$("send").disabled=$("reset").disabled=false;$("query").focus()}
 });
 $("reset").onclick=()=>{if(busy)return;activeCase=null;lastTicket=null;$("messages").replaceChildren();bubble("assistant","Hi! Tell me what went wrong, or choose a demo topic.","BuyBuddy Assistant");$("query").value="";$("customer-status").className="status-empty";$("customer-status").replaceChildren(el("span","◎","status-icon"),el("b","No active case"),el("p","Your investigation status will appear here."));};
@@ -82,3 +82,16 @@ async function refreshMemory(){
  for(const r of d.records){let item=el("article",undefined,"memory-card");item.append(el("strong",r.issue.replaceAll("_"," ")),el("p",r.reviewed_guidance||r.resolution),el("small",r.resolution_id+" · "+agentName(r.source_agent)+" · "+(r.provider_ref||"provider reference unavailable")));if(r.review_note)item.append(el("p",r.review_note));box.append(item)}
 }
 $("memory-refresh").onclick=()=>refreshMemory().catch(e=>toast(e.message));
+
+// Synthetic shopping simulator: cart is held in this page only; no order or payment is made.
+const products=[{name:"AeroRun Sneakers",price:2499,desc:"Lightweight running shoes"},{name:"Pulse Headphones",price:4299,desc:"Wireless audio"},{name:"Orbit Smartwatch",price:3799,desc:"Activity and time tracking"},{name:"Slate Backpack",price:1899,desc:"Everyday travel bag"}];
+const cart=new Map(),inr=n=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:0}).format(n);
+function renderCart(){const qty=[...cart.values()].reduce((a,b)=>a+b,0),total=[...cart].reduce((a,[i,n])=>a+products[i].price*n,0);$("cart-summary").textContent=qty?`${qty} item${qty===1?"":"s"} · ${inr(total)}`:"Cart is empty";$("cart-items").textContent=[...cart].map(([i,n])=>`${n} × ${products[i].name}`).join(" · ");$("simulate-checkout").disabled=!qty;$("clear-cart").disabled=!qty;}
+products.forEach((p,i)=>{const card=el("article",undefined,"product");const button=el("button","Add to cart","secondary");button.type="button";button.setAttribute("aria-label","Add "+p.name+" to cart");button.onclick=()=>{cart.set(i,(cart.get(i)||0)+1);renderCart()};card.append(el("b",p.name),el("small",p.desc),el("strong",inr(p.price)),button);$("products").append(card)});
+$("clear-cart").onclick=()=>{cart.clear();renderCart()};renderCart();
+function prepareScenario(message){if(busy)return;$("reset").click();$("query").value=message;$("query").focus();$("query").scrollIntoView({block:"center",behavior:"smooth"});}
+$("simulate-checkout").onclick=()=>{const total=[...cart].reduce((a,[i,n])=>a+products[i].price*n,0);prepareScenario(`My simulated payment of ${inr(total)} went through but there is no order confirmation. BB-1001`);};
+let scenarioCatalog=[];
+function renderCatalog(){const query=$("catalog-search").value.trim().toLowerCase(),agent=$("catalog-agent").value;const matching=scenarioCatalog.filter(x=>(agent==="all"||x.agent===agent)&&[x.id,x.source_id,x.issue,x.title,x.priority,x.example].filter(Boolean).join(" ").toLowerCase().includes(query));$("catalog-count").textContent=`${matching.length} of ${scenarioCatalog.length} synthetic scenarios`;const list=$("catalog-results");list.replaceChildren();for(const x of matching){const b=el("button",undefined,"catalog-item");b.type="button";b.append(el("b",x.title),el("small",`${x.id}${x.source_id?" · "+x.source_id:""} · ${agentName(x.agent)} · ${x.priority}`));b.onclick=()=>prepareScenario(`${x.example} ${x.id}`);list.append(b)}if(!matching.length)list.append(el("p","No matching scenarios.","muted"));}
+$("catalog-search").oninput=renderCatalog;$("catalog-agent").onchange=renderCatalog;
+api("/api/cases").then(rows=>{scenarioCatalog=rows;renderCatalog()}).catch(()=>{$("catalog-count").textContent="Scenario library unavailable."});

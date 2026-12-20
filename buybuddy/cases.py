@@ -1,5 +1,6 @@
 """Fictional, read-only commerce fixtures; no real actions or customer records."""
 from dataclasses import dataclass
+from .technical_fixtures import TECH_FIXTURES, TECH_PLAYBOOKS, TECH_NEXT_STEPS
 
 @dataclass(frozen=True)
 class Case:
@@ -67,6 +68,10 @@ CASES = {c.id: c for c in [
          ("in_transit", "overdue"), True,
          "This demo parcel is overdue but still in transit. The appropriate follow-up is a carrier investigation."),
 ]}
+TECH_FIELDS = ("id", "issue", "agent", "evidence", "conditions", "verified", "response", "handoff", "collaborators")
+CASES.update({r["id"]: Case(**{k:r[k] for k in TECH_FIELDS}) for r in TECH_FIXTURES})
+TECH_METADATA = {r["id"]: {k:r[k] for k in ("source_id","title","priority","variant","example")} for r in TECH_FIXTURES}
+
 # Approved, generalized playbooks — the application only writes one after review.
 PLAYBOOKS = {
     "paid_order_unshipped":{
@@ -111,6 +116,8 @@ PLAYBOOKS = {
     },
 }
 
+PLAYBOOKS.update(TECH_PLAYBOOKS)
+
 def learning_for(case: Case, agent: str, ticket_id: str) -> dict:
     playbook=PLAYBOOKS[case.issue]
     return {"schema":"BuyBuddy/v1","resolution_id":"RES-"+ticket_id,
@@ -146,6 +153,8 @@ NEXT_STEPS = {
     "delivery_delay": ("Request a synthetic carrier investigation.", "Check the current shipment status without claiming delivery or loss."),
 }
 
+NEXT_STEPS.update(TECH_NEXT_STEPS)
+
 def guidance(case, choice=0):
     options = NEXT_STEPS[case.issue]
     return options[choice] if type(choice) is int and 0 <= choice < len(options) else options[0]
@@ -162,6 +171,13 @@ def infer_case(message, active_case=None):
         ("duplicate_charge", r"twice|thrice|duplicate|double charg|triple charg|(?:two|three|four|[2-9]) (?:times|charges)"),
         ("paid_order_unshipped", r"(?:paid|payment|confirmed).*(?:not shipped|not dispatched|never shipped|hasn.t shipped|no shipment)"),
         ("refund_pending", r"refund|money back|credited back"),
+        ("sso_saml_error", r"\bsso\b|\bsaml\b|identity provider|assertion signature"),
+        ("checkout_502", r"\b502\b|bad gateway|promo|coupon|voucher|discount code"),
+        ("auth_otp", r"\botp\b|magic.link|password.reset|verification code"),
+        ("cart_stale", r"cart.*(?:disappear|empty|revert|quantity|lost|missing|stale)|(?:disappear|lost|missing|empty).*cart|guest cart"),
+        ("app_crash_ios", r"(?:ios|iphone|app|order details).*crash|crash.*(?:ios|iphone|app|order details)"),
+        ("api_timeout_search", r"(?:search|filter|catalog).*(?:slow|timeout|timed out|hang|504)|(?:slow|timeout|504).*search"),
+        ("webhook_order_sync", r"webhook|dead.letter|order.sync"),
         ("failed_payment", r"payment.*fail|fail.*payment|declined|payment.*unsuccessful"),
         ("payment_order_mismatch", r"no order|missing order|order.*not.*confirm|paid.*not|payment.*deduct|checkout.*no|debited.*not"),
         ("delivery_delay", r"parcel|shipment|delivery|package|courier"),

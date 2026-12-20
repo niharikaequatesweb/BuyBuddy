@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
-from .cases import CASES
+from .cases import CASES, TECH_METADATA
 from .store import Store
 from .memory import LocalMemory, MekoMemory
 from .engine import Engine
@@ -55,7 +55,7 @@ def create_app(store_path=None,memory=None):
         return await provider.check()
     @app.get("/api/cases")
     def cases():
-        return [{"id":c.id,"issue":c.issue,"agent":c.agent} for c in CASES.values()]
+        return [{"id":c.id,"issue":c.issue,"agent":c.agent, **TECH_METADATA.get(c.id,{"title":c.issue.replace("_"," ").title(),"priority":"standard","variant":"example","example":c.issue.replace("_"," ")})} for c in CASES.values()]
     @app.post("/api/chat")
     async def chat(payload:ChatInput,x_review_token:str|None=Header(default=None)):
         if provider.mode=="meko" or os.getenv("LLM_API_KEY","").strip(): protect(x_review_token)

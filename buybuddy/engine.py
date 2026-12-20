@@ -101,7 +101,7 @@ class Engine:
                 "learning":learning_for(case,primary,tid),"human_required":True})
         # Memory reuse never bypasses current-case guardrails.
         if path!="retrieval_error" and not case.verified:
-            events.append({"agent":primary,"action":"Human review required; no automatic refund","status":"escalated"})
+            events.append({"agent":primary,"action":"Human review required; no automatic action" if case.issue not in {"duplicate_charge","payment_dispute"} else "Human review required; no automatic refund","status":"escalated"})
         if path!="retrieval_error":
             choice=matched.get("next_step",0) if matched else llm.get("choice",0)
             answer += " Next step: "+guidance(case,choice)
@@ -129,7 +129,7 @@ class Engine:
                 self.store.set_review(tid,"pending","rejected")
                 return {"ok":True,"status":"rejected","message":"Rejected; no learning stored."}
             if not verified:
-                return {"ok":False,"status":"pending","message":"Reviewer must confirm the mock evidence before approval; no payment action is authorized."}
+                return {"ok":False,"status":"pending","message":"Reviewer must confirm the mock evidence before approval; no real action is authorized."}
             case=CASES[payload["case_id"]]
             if next_step is not None and (type(next_step) is not int or not 0<=next_step<len(NEXT_STEPS[case.issue])):
                 return {"ok":False,"status":"pending","message":"Choose a supported next step."}

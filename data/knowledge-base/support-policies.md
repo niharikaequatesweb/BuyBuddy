@@ -24,3 +24,15 @@ Prototype knowledge-base seed (demo-v1). These are fictional demo policies, not 
 - Use only applicable and current guidance; check real-time case facts separately.
 - Store only validated generalized learnings, not sensitive or customer-identifying details.
 - If evidence is insufficient or action is unauthorized, escalate with a concise case summary and the checks performed.
+
+
+## Technical diagnostic runbooks (adapted from Dev Lohani)
+All evidence is synthetic, read-only; do not apply remediation or claim an action was executed.
+- Webhook order sync: verify captured payment, missing order and dead-letter status. Human reconciliation approval required; no automatic replay.
+- Checkout 502: inspect gateway status, promo endpoint and cache indicator; verify checkout before suggesting retry.
+- Authentication delivery: review delivery status and resend limits; never request codes or bypass limits.
+- Stale cart: compare cart versions and verify subtotal before checkout.
+- iOS crash: verify app version and missing tracking field; offer web view and hand off shipment verification to Logistics.
+- Search timeout: check synthetic latency, replica lag and cache indicator; refer infrastructure changes to authorized staff.
+- Duplicate charge: human Finance reconciliation only.
+- Enterprise SSO: authorized identity administrator review; no authentication bypass or config changes.
