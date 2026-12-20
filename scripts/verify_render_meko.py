@@ -34,6 +34,47 @@ def main():
     cfg=request("GET","/api/config")
     check(cfg.get("memory_mode")=="meko" and cfg.get("llm_configured") is True and cfg.get("snapshot_enabled") is True and cfg.get("operational_backend")=="sqlite","Live configuration mismatch")
     print("PASS: live Meko mode, LLM configuration, SQLite and snapshots enabled.")
+    if mode in ("verify-immediate","verify-immediate-restored"):
+        check(cfg.get("immediate_backups") is True,"Immediate backup mode not active")
+        if mode=="verify-immediate-restored":
+            ref,tid=lines[1:3]
+            check(bool(re.fullmatch(r"CHK-[A-F0-9]{12}",ref)) and bool(re.fullmatch(r"[a-f0-9]{12}",tid)),"Invalid recovery references")
+            storage=request("GET","/api/storage")
+            check(storage.get("restored") is True,"Live startup did not report restoration")
+            order=request("GET","/api/orders?q="+ref)
+            check(order.get("total")==1 and order["records"][0]["amount"]==2499,"Restored checkout missing")
+            rows=request("GET","/api/investigations")
+            row=next((r for r in rows if r["ticket_id"]==tid),{})
+            check(row.get("review_state")=="rejected" and bool(row.get("customer_feedback")),"Restored investigation, feedback or review missing")
+            print("PASS: live redeploy recovered checkout, investigation, feedback and review without manual sync.")
+            return
+        latest=request("GET","/api/storage").get("latest_hash")
+        def mutation(path,body):
+            nonlocal latest
+            data=request("POST",path,body)
+            check(data.get("backup",{}).get("state")=="verified","Immediate backup was not verified for "+path)
+            status=request("GET","/api/storage")
+            digest=status.get("latest_hash")
+            check(status.get("state")=="synced" and bool(digest) and digest!=latest,"Expected a changed verified cloud backup")
+            latest=digest
+            return data
+        cart=mutation("/api/checkout/simulate",{"items":[{"product_id":"P-001","quantity":1}]})
+        ref=cart["checkout_id"]
+        check(bool(re.fullmatch(r"CHK-[A-F0-9]{12}",ref)) and cart["amount"]==2499,"Checkout mismatch")
+        print("PASS: immediate verified checkout backup, no manual sync.")
+        case=mutation("/api/chat",{"message":"BB-6001","category":"finance"})
+        tid=case["ticket_id"]
+        check(case.get("review_pending") and bool(re.fullmatch(r"[a-f0-9]{12}",tid)),"Expected a synthetic human-review ticket")
+        print("PASS: immediate verified investigation and metrics backup.")
+        feedback=mutation("/api/chat",{"message":"not helpful, human please","active_case":case["case_id"],"active_ticket":tid,"customer_view":True})
+        check(feedback.get("feedback_recorded") is True,"Customer feedback not recorded")
+        print("PASS: immediate verified customer feedback backup.")
+        review=mutation("/api/review/"+tid,{"approve":False})
+        check(review.get("status")=="rejected","Synthetic review rejection not saved")
+        print("PASS: immediate verified human review decision backup.")
+        print("Synthetic checkout reference: "+ref)
+        print("Synthetic ticket reference: "+tid)
+        return
     if mode=="verify-restored":
         ref=lines[1]
         check(bool(re.fullmatch(r"CHK-[A-F0-9]{12}",ref)),"Invalid synthetic reference")

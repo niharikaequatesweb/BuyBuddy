@@ -19,7 +19,8 @@ def choose_agent(text,case,category=None):
     return case.agent
 
 class Engine:
-    def __init__(self,store,memory):
+    def __init__(self,store,memory,review_checkpoint=None):
+        self.review_checkpoint=review_checkpoint
         self.store,self.memory=store,memory
         self.review_lock=asyncio.Lock()
         self.operational=OperationalDB(store.path)
@@ -172,6 +173,11 @@ class Engine:
                     return {"ok":False,"status":"pending","message":"Use a short generalized synthetic observation with no identifiers, URLs, numbers or credentials."}
             # Claim the review before external writes; uncertain writes must not be repeated.
             if not self.store.set_review(tid,"pending","writing"): return {"ok":False,"status":"busy","message":"Review in progress."}
+            # Persist the claim before any external learning write. If the app
+            # crashes while Meko is writing, restoration must not retry blindly.
+            if self.review_checkpoint and not await self.review_checkpoint():
+                self.store.set_review(tid,"writing","pending")
+                return {"ok":False,"status":"backup_pending","message":"Review paused until the Meko backup is verified. No learning write attempted."}
             selected=next_step if next_step is not None else payload.get("suggested_step",0)
             learning={**payload["learning"],"next_step":selected,"reviewed_by":"human","reviewed_guidance":guidance(case,selected)}
             if review_note: learning["review_note"]=review_note

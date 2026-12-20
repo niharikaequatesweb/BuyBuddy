@@ -262,10 +262,16 @@ Optionally set a stable `MEKO_SNAPSHOT_SIGNING_KEY` (otherwise uses REVIEW_TOKEN
 keep it private and stable across deploys or old backups cannot be verified.
 Leave DATABASE_URL unset for this mode. The copilot storage panel shows the last
 verified snapshot, sync result, restored state, count and SHA-256; authorized employees
-can manually sync before a restart. Automatic snapshots run every 5 minutes while the
-service runs, plus a best-effort graceful-shutdown flush. A crash/spin-down before a
-successful sync can lose unsynchronized mutations; this is backup/recovery, not a
-transactional remote database. Free Meko artifacts can expire after inactivity;
+can manually sync before a restart. All live write requests (checkout including related
+orders/payments, chat investigations and metrics, customer feedback, and human review
+decisions) serialize and immediately upload/read back the consistent SQLite snapshot
+before returning a backup status. A review claim is separately checkpointed before an
+external learning write to avoid blind duplicate attempts after recovery. Unchanged
+state is deduplicated. The response and UI distinguish verified Meko durability from
+local-only pending backup; do not repeat a committed operation to retry its backup.
+Periodic five-minute retry and graceful shutdown flush remain fallbacks. A crash before
+verification can still lose unacknowledged or pending writes; this is backup/recovery,
+not a transactional remote database. Offline maintenance scripts are not web writes. Free Meko artifacts can expire after inactivity;
 limits are bounded to 40 snapshots per namespace and 900 KB compressed per file.
 No plan upgrades or paid infrastructure are requested. Do not store actual customer data.
 

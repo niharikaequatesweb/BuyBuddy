@@ -103,6 +103,7 @@ class SnapshotManager:
         self.interval=max(60,interval)
         self.lock=threading.Lock()
         self.last_hash=None
+        self.pending_hash=None
         self.last_attempt=0.0
         self.last_verified=None
         self.snapshot_count=0
@@ -116,7 +117,7 @@ class SnapshotManager:
                 "restored":self.restored,"last_verified_at":self.last_verified,
                 "snapshots":self.snapshot_count,"snapshot_limit":MAX_SNAPSHOTS,
                 "size_bytes":self.size_bytes,"interval_seconds":self.interval,
-                "latest_hash":self.last_hash,"namespace":self.namespace}
+                "latest_hash":self.last_hash,"namespace":self.namespace,"immediate_backups":True}
 
     def _mac(self,data):
         return hmac.new(self.key,MAGIC+self.namespace.encode()+b"\n"+data,hashlib.sha256).hexdigest().encode()
@@ -219,8 +220,13 @@ class SnapshotManager:
                 inventory=self._inventory()
                 latest=inventory[0][1] if inventory else None
                 if latest!=self.last_hash:
-                    # Refuse competing writers and uncertain previous uploads.
-                    raise SnapshotError("Remote snapshot changed; restart or reconcile before syncing")
+                    # Recover only our own uncertain upload, never an unknown writer.
+                    if latest and latest==self.pending_hash:
+                        self._decode(self.client.get(latest))
+                        self.last_hash=latest
+                        self.pending_hash=None
+                    else:
+                        raise SnapshotError("Remote snapshot changed; restart or reconcile before syncing")
                 if digest==latest:
                     if self.client.get(digest)!=content:
                         raise SnapshotError("Existing snapshot readback mismatch")
@@ -230,12 +236,14 @@ class SnapshotManager:
                     if len(inventory)>=MAX_SNAPSHOTS:
                         raise SnapshotError("Demo snapshot quota reached; no paid storage requested")
                     name=self.prefix+datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")+".bin"
+                    self.pending_hash=digest
                     self.client.put(name,content)
                     if self.client.get(digest)!=content:
                         raise SnapshotError("Snapshot readback mismatch")
                     if not any(h==digest for _,h in self._inventory()):
                         raise SnapshotError("Uploaded snapshot not yet discoverable")
                     self.last_hash=digest
+                    self.pending_hash=None
                     self.state="synced"
                     self.message="SQLite backup uploaded to Meko and readback verified."
                 self.size_bytes=len(content)

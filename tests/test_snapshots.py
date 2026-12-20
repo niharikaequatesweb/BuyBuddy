@@ -16,6 +16,7 @@ class FakeArtifacts:
         self.rows={}
         self.fail_list=False
         self.fail_read=False
+        self.fail_after_put=False
     def handler(self,req):
         self.assert_auth=req.headers.get("Authorization")=="Bearer test-key"
         if req.method=="POST":
@@ -23,6 +24,7 @@ class FakeArtifacts:
             body=base64.b64decode(data["content_base64"])
             digest=hashlib.sha256(body).hexdigest()
             self.rows.setdefault(digest,(data["filename"],body))
+            if self.fail_after_put:return httpx.Response(503)
             return httpx.Response(201,json={"data":{"content_hash":digest}})
         if "q" in req.url.params:
             if self.fail_list:return httpx.Response(503)
@@ -88,3 +90,64 @@ class SnapshotTests(unittest.TestCase):
             self.assertTrue(client.get("/api/config").json()["snapshot_enabled"])
             data=client.post("/api/storage/sync").json();self.assertEqual(data["state"],"synced",data)
             self.assertEqual(client.get("/api/storage").json()["snapshots"],1)
+
+    def test_immediate_writes_recover_without_manual_or_shutdown_sync(self):
+        m=self.manager("immediate.sqlite")
+        app=create_app(m.path,snapshot_manager=m)
+        with TestClient(app) as client:
+            self.assertTrue(client.get("/api/config").json()["immediate_backups"])
+            def verified(response):
+                data=response.json()
+                self.assertEqual(data["backup"]["state"],"verified",data)
+                self.assertTrue(data["backup"]["verified_at"])
+                return data
+            checkout=verified(client.post("/api/checkout/simulate",json={"items":[{"product_id":"P-001","quantity":1}]}))
+            chat=verified(client.post("/api/chat",json={"message":checkout["checkout_id"],"category":"finance"}))
+            feedback=verified(client.post("/api/chat",json={"message":"not helpful, human please","active_case":chat["case_id"],"active_ticket":chat["ticket_id"],"customer_view":True}))
+            self.assertTrue(feedback["feedback_recorded"])
+            review=verified(client.post("/api/review/"+chat["ticket_id"],json={"approve":True,"verified":True}))
+            self.assertTrue(review["ok"])
+            # Restore while the first instance is still alive, without manual sync.
+            restored=self.manager("immediate-recovered.sqlite")
+            restored.initialize()
+            self.assertTrue(restored.restored)
+            with TestClient(create_app(restored.path)) as recovered:
+                self.assertEqual(recovered.get("/api/orders",params={"q":checkout["checkout_id"]}).json()["total"],1)
+                item=recovered.get("/api/investigations").json()[0]
+                self.assertEqual(item["ticket_id"],chat["ticket_id"])
+                self.assertIn("human assistance",item["customer_feedback"])
+                self.assertEqual(item["review_state"],"approved")
+                self.assertEqual(recovered.get("/api/memory").json()["records"][0]["resolution_id"],review["memory"]["resolution_id"])
+            before=len(self.fake.rows)
+            verified(client.post("/api/chat",json={"message":"hello"}))
+            self.assertEqual(len(self.fake.rows),before)
+
+    def test_immediate_failure_reports_pending_and_retries_without_duplicate_checkout(self):
+        m=self.manager("failure.sqlite")
+        with TestClient(create_app(m.path,snapshot_manager=m)) as client:
+            client.post("/api/storage/sync")
+            self.fake.fail_after_put=True
+            data=client.post("/api/checkout/simulate",json={"items":[{"product_id":"P-001","quantity":1}]}).json()
+            self.assertEqual(data["backup"]["state"],"pending")
+            self.assertIsNone(data["backup"]["verified_at"])
+            self.assertEqual(client.get("/api/orders",params={"q":data["checkout_id"]}).json()["total"],1)
+            count=len(self.fake.rows)
+            self.fake.fail_after_put=False
+            self.assertEqual(client.post("/api/storage/sync").json()["state"],"synced")
+            self.assertEqual(len(self.fake.rows),count)
+            restored=self.manager("failure-recovered.sqlite");restored.initialize()
+            self.assertIsNotNone(OperationalDB(restored.path).resolve(data["checkout_id"]))
+
+    def test_review_claim_requires_verified_backup(self):
+        m=self.manager("review.sqlite")
+        with TestClient(create_app(m.path,snapshot_manager=m)) as client:
+            chat=client.post("/api/chat",json={"message":"BB-1001","category":"finance"}).json()
+            self.fake.fail_list=True
+            result=client.post("/api/review/"+chat["ticket_id"],json={"approve":True,"verified":True}).json()
+            self.assertEqual(result["status"],"backup_pending")
+            self.assertEqual(result["backup"]["state"],"pending")
+            self.assertFalse(client.get("/api/memory").json()["records"])
+            self.fake.fail_list=False
+            result=client.post("/api/review/"+chat["ticket_id"],json={"approve":True,"verified":True}).json()
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["backup"]["state"],"verified")

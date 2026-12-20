@@ -23,7 +23,7 @@ jobs:
         name: Validate requested operation
         run: |
           mode=$(head -n 1 docs/niharika-render-request.txt)
-          case "$mode" in sync|verify|verify-restored) ;;
+          case "$mode" in sync|verify|verify-restored|verify-immediate|verify-immediate-restored) ;;
           *) exit 1;; esac
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
       - name: Direct protected secret synchronization

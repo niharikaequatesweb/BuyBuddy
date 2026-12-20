@@ -36,10 +36,31 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         snapshots.initialize()
     store=Store(target)
     provider=memory or (MekoMemory(os.getenv("MEKO_URL","https://mcp.mekodata.ai/mcp"),os.getenv("MEKO_API_KEY",""),os.getenv("MEKO_DATAPACK_ID","")) if mode=="meko" else LocalMemory(store))
-    engine=Engine(store,provider)
+    # Serialize logical write requests with periodic/manual snapshots. Commit SQLite
+    # first, then verify cloud durability before acknowledging the operation.
+    write_lock=asyncio.Lock()
+    async def flush_now():
+        return await asyncio.to_thread(snapshots.sync,True)
+    async def checkpoint():
+        return not snapshots or (await flush_now())["state"]=="synced"
+    engine=Engine(store,provider,review_checkpoint=checkpoint if snapshots else None)
+    async def durable_write(operation):
+        if not snapshots:
+            return await operation()
+        async with write_lock:
+            try:
+                result=await operation()
+            finally:
+                # Even a partially successful operation that raises needs a backup.
+                status=await flush_now()
+            return {**result,"backup":{"state":"verified" if status["state"]=="synced" else "pending",
+                        "verified_at":status["last_verified_at"] if status["state"]=="synced" else None,
+                        "message":"Meko backup verified." if status["state"]=="synced" else
+                        "Saved locally; Meko backup is not confirmed. Use Sync now; do not repeat the operation."}}
     async def auto_sync():
         while True:
-            await asyncio.to_thread(snapshots.sync)
+            async with write_lock:
+                await asyncio.to_thread(snapshots.sync)
             await asyncio.sleep(snapshots.interval)
     @asynccontextmanager
     async def lifespan(app):
@@ -90,7 +111,7 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
     def config():
         return {"memory_mode":provider.mode,"llm_configured":bool(os.getenv("LLM_API_KEY")),
                 "review_token_required":requires_token(),"synthetic_only":True,
-                "snapshot_enabled":bool(snapshots),"operational_backend":store.backend,"meko_credentials_configured":bool(os.getenv("MEKO_API_KEY") and os.getenv("MEKO_DATAPACK_ID"))}
+                "snapshot_enabled":bool(snapshots),"immediate_backups":bool(snapshots),"operational_backend":store.backend,"meko_credentials_configured":bool(os.getenv("MEKO_API_KEY") and os.getenv("MEKO_DATAPACK_ID"))}
     @app.post("/api/check")
     async def check(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)
@@ -115,24 +136,24 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
     def orders(q:str=Query(default="",max_length=40),limit:int=Query(default=20,ge=1,le=50),offset:int=Query(default=0,ge=0,le=100000)):
         return engine.operational.order_list(q,limit,offset)
     @app.post("/api/checkout/simulate")
-    def simulate_checkout(payload:CheckoutInput,x_review_token:str|None=Header(default=None)):
+    async def simulate_checkout(payload:CheckoutInput,x_review_token:str|None=Header(default=None)):
         # Live mode keeps server-side demo writes behind the existing token.
         protect(x_review_token)
         try:
-            return engine.operational.simulate([item.model_dump() for item in payload.items])
+            return await durable_write(lambda: asyncio.to_thread(engine.operational.simulate,[item.model_dump() for item in payload.items]))
         except ValueError as exc:
             raise HTTPException(400,str(exc)) from None
     @app.post("/api/chat")
     async def chat(payload:ChatInput,x_review_token:str|None=Header(default=None)):
         if provider.mode=="meko" or os.getenv("LLM_API_KEY","").strip(): protect(x_review_token)
-        result=await engine.chat(payload.message,payload.category,payload.active_case,payload.active_ticket)
+        result=await durable_write(lambda: engine.chat(payload.message,payload.category,payload.active_case,payload.active_ticket))
         if payload.customer_view or (requires_token() and not authorized(x_review_token)):
-            return {k:v for k,v in result.items() if k in {"kind","ticket_id","case_id","path","reply","human_required","followup","synthetic","feedback_recorded"}}
+            return {k:v for k,v in result.items() if k in {"kind","ticket_id","case_id","path","reply","human_required","followup","synthetic","feedback_recorded","backup"}}
         return result
     @app.post("/api/review/{ticket_id}")
     async def review(ticket_id:str,payload:ReviewInput,x_review_token:str|None=Header(default=None)):
         protect(x_review_token)
-        return await engine.review(ticket_id,payload.approve,payload.verified,payload.next_step,payload.review_note,payload.promote_shared)
+        return await durable_write(lambda: engine.review(ticket_id,payload.approve,payload.verified,payload.next_step,payload.review_note,payload.promote_shared))
     @app.get("/api/storage")
     def storage(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)
@@ -144,7 +165,8 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
     async def sync_storage(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)
         if snapshots is None:raise HTTPException(409,"Meko snapshot storage is not enabled.")
-        return await asyncio.to_thread(snapshots.sync,True)
+        async with write_lock:
+            return await flush_now()
     @app.get("/api/investigations")
     def investigations(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)
