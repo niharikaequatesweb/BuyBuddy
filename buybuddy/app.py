@@ -19,7 +19,8 @@ from .llm import investigate
 from .snapshots import MekoArtifacts, SnapshotManager, SnapshotError
 from .database import is_postgres
 from .customer import GuestSessions, CustomerAccounts, SAMPLE_CASES, REFS, safe_result
-from .conversation import HUMAN, opening, followup
+from .conversation import HUMAN, opening, followup, delivery_status, topic
+from .destinations import CITIES, CITY_TIERS
 from .support_actions import action_reply
 
 ROOT=Path(__file__).resolve().parent.parent
@@ -163,6 +164,7 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
             return {k:v for k,v in result.items() if k in {"kind","ticket_id","case_id","path","reply","human_required","followup","synthetic","feedback_recorded","backup"}}
         return result
     class GuestCheckout(CheckoutInput):
+        city:str=Field(min_length=2,max_length=40)
         outcome: Literal["normal","payment_issue","refund_issue","delivery_issue","technical_issue"]="normal"
     class GuestChat(BaseModel):
         model_config=ConfigDict(extra="forbid")
@@ -172,7 +174,7 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
     class AccountInput(BaseModel):
         model_config=ConfigDict(extra="forbid")
         username:str=Field(min_length=3,max_length=24)
-        password:str=Field(min_length=8,max_length=128)
+        password:str=Field(default="",max_length=128)
     def secure_cookie(request):
         return request.url.scheme=="https" or os.getenv("RENDER")=="true"
     def account_name(payload):
@@ -180,6 +182,18 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{2,23}",name):
             raise HTTPException(400,"Use a 3–24 character demo username with letters, numbers, hyphens or underscores.")
         return name
+    def account_password(payload):
+        if payload.password and len(payload.password)<8:
+            raise HTTPException(400,"If you set a demo password, use at least 8 characters.")
+        return payload.password
+    def require_customer(request):
+        identity=guests.require(request)
+        if accounts.profile(identity)["role"]!="customer":
+            raise HTTPException(403,"Sign in as a customer to place or retry an order.")
+        return identity
+    @app.get("/api/customer/cities")
+    def cities():
+        return {"groups":[{"tier":tier,"cities":list(names),"estimated_days":3 if tier=="Tier 1" else 5} for tier,names in CITIES.items()],"synthetic":True}
     @app.post("/api/customer/session")
     def guest_session(request:Request,response:Response):
         identity=guests.issue(request,response,secure_cookie(request))
@@ -194,7 +208,7 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         guests.consume(current or "registration",snapshots)
         async def run():
             guests.ensure_capacity(snapshots)
-            identity=await asyncio.to_thread(accounts.register,username,payload.password,current)
+            identity=await asyncio.to_thread(accounts.register,username,account_password(payload),current)
             guests.issue(request,response,secure_cookie(request),identity)
             return accounts.profile(identity)
         return await durable_write(run)
@@ -202,9 +216,17 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
     async def login(payload:AccountInput,request:Request,response:Response):
         username=account_name(payload)
         guests.auth_attempt(username)
-        identity=await asyncio.to_thread(accounts.authenticate,username,payload.password)
+        identity=await asyncio.to_thread(accounts.authenticate,username,account_password(payload))
         guests.issue(request,response,secure_cookie(request),identity)
         return accounts.profile(identity)
+    @app.post("/api/customer/enter")
+    async def enter(payload:AccountInput,request:Request,response:Response):
+        username=account_name(payload)
+        # Existing usernames must authenticate; a blank password can never
+        # bypass protection on an existing password account.
+        if await asyncio.to_thread(accounts.exists,username):
+            return await login(payload,request,response)
+        return await register(payload,request,response)
     @app.post("/api/customer/logout")
     def logout(request:Request,response:Response):
         guests.issue(request,response,secure_cookie(request),"G-"+secrets.token_hex(12))
@@ -230,13 +252,14 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         return {"conversations":rows[:10]}
     @app.post("/api/customer/checkout")
     async def guest_checkout(payload:GuestCheckout,request:Request):
-        identity=guests.require(request)
+        identity=require_customer(request)
+        if payload.city not in CITY_TIERS:raise HTTPException(400,"Choose a supported Tier 1 or Tier 2 delivery city.")
         guests.consume(identity,snapshots)
         try:
             issue={"normal":"existing_order","payment_issue":"payment_order_mismatch","refund_issue":"refund_pending","delivery_issue":"paid_order_unshipped","technical_issue":"checkout_502"}[payload.outcome]
             async def run():
                 guests.ensure_capacity(snapshots)
-                return await asyncio.to_thread(engine.operational.simulate,[i.model_dump() for i in payload.items],identity,issue)
+                return await asyncio.to_thread(engine.operational.simulate,[i.model_dump() for i in payload.items],identity,issue,payload.city)
             result=await durable_write(run)
             return {k:result[k] for k in ("checkout_id","amount","currency","order_id","synthetic","backup") if k in result}
         except ValueError as exc:
@@ -246,7 +269,7 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         checkout_id:str=Field(min_length=1,max_length=24)
     @app.post("/api/customer/retry-checkout")
     async def retry_checkout(payload:RetryInput,request:Request):
-        identity=guests.require(request)
+        identity=require_customer(request)
         rows=engine.operational.customer_orders(identity)
         if not any(r["checkout_id"]==payload.checkout_id for r in rows):
             raise HTTPException(404,"This checkout is not available in your account.")
@@ -296,8 +319,13 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
             if wants_human and result.get("ticket_id"):
                 queued=store.mark_customer_feedback(result["ticket_id"],ref,engine.memory.mode)
                 result={**result,"kind":"followup","reply":"I've recorded your request for a specialist. They can see the purchase and verified case evidence.","human_required":True,"feedback_recorded":queued}
+            if topic(message)=="delivery" and not result.get("corrective_action") and result.get("path")!="retrieval_error" and record.get("issue")=="existing_order":
+                result={**result,"customer_tracking":delivery_status(record)}
             return result
-        return safe_result(await durable_write(run))
+        rendered=await durable_write(run)
+        answer=safe_result(rendered)
+        if rendered.get("customer_tracking"):answer["reply"]+=" "+rendered["customer_tracking"]
+        return answer
     @app.post("/api/review/{ticket_id}")
     async def review(ticket_id:str,payload:ReviewInput,x_review_token:str|None=Header(default=None)):
         protect(x_review_token)

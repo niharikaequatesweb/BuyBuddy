@@ -20,7 +20,9 @@ class RepairTests(unittest.TestCase):
     def tearDown(self):
         self.a.close();self.b.close();self.env.stop();self.tmp.cleanup()
     def checkout(self,client):
-        r=client.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":2}],"outcome":"payment_issue"})
+        if client.post("/api/customer/session").json()["role"]=="guest":
+            self.assertEqual(client.post("/api/customer/enter",json={"username":"repair_a" if client is self.a else "repair_b"}).status_code,200)
+        r=client.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":2}],"outcome":"payment_issue","city":"Jaipur"})
         self.assertEqual(r.status_code,200,r.text)
         return r.json()["checkout_id"]
     def chat(self,client,ref,msg):
@@ -53,7 +55,9 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(len(row["payments"]),1)
         self.assertEqual(row["order_id"],orders[0]["order_id"])
     def test_account_registration_signin_and_restart(self):
-        ref=self.checkout(self.a)
+        # Legacy guest purchases from before the new customer-only gate are retained.
+        guest_id=self.a.cookies.get("buybuddy_guest").split(".")[0]
+        ref=self.app.state.engine.operational.simulate([{"product_id":"P-001","quantity":2}],guest_id)["checkout_id"]
         credentials={"username":"demo_user","password":"fictional-demo-password"}
         r=self.a.post("/api/customer/register",json=credentials)
         self.assertEqual(r.status_code,200,r.text)

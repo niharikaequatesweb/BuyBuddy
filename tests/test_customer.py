@@ -19,11 +19,14 @@ class CustomerTests(unittest.TestCase):
     def tearDown(self):
         self.a.close();self.b.close();self.env.stop();self.tmp.cleanup()
     def checkout(self,c,outcome="normal"):
-        r=c.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":1}],"outcome":outcome})
+        if c.post("/api/customer/session").json()["role"]=="guest":
+            self.assertEqual(c.post("/api/customer/enter",json={"username":"demo_a" if c is self.a else "demo_b"}).status_code,200)
+        r=c.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":1}],"outcome":outcome,"city":"Jaipur"})
         self.assertEqual(r.status_code,200,r.text);return r.json()
     def chat(self,c,ref,message="Please check my order",ticket=None):
         return c.post("/api/customer/chat",json={"message":message,"checkout_id":ref,"ticket_id":ticket})
     def test_guest_isolation_and_employee_permissions(self):
+        self.assertEqual(self.a.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":1}],"city":"Jaipur"}).status_code,403)
         purchase=self.checkout(self.a)
         self.assertTrue(purchase["order_id"])
         own=self.a.get("/api/customer/orders").json()["orders"]
@@ -67,7 +70,7 @@ class CustomerTests(unittest.TestCase):
         # not spend mutation quota. New purchases still hit the write budget.
         for _ in range(8):self.assertEqual(self.chat(self.a,order["checkout_id"]).status_code,200)
         for _ in range(4):self.checkout(self.a)
-        self.assertEqual(self.a.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":1}],"outcome":"normal"}).status_code,429)
+        self.assertEqual(self.a.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":1}],"outcome":"normal","city":"Jaipur"}).status_code,429)
     def test_public_pages_and_cookie(self):
         self.assertIn("Good finds",self.a.get("/").text)
         self.assertIn("Employee workspace",self.a.get("/employee").text)
@@ -76,3 +79,32 @@ class CustomerTests(unittest.TestCase):
         self.assertIn("HttpOnly",cookie);self.assertIn("SameSite=strict",cookie)
         self.assertIn("Path=/api/customer",cookie)
         self.assertEqual(fresh.post("/api/customer/chat",json={"message":"help"}).json()["kind"],"select_order")
+
+
+    def test_password_optional_city_required_and_history(self):
+        from datetime import date,timedelta
+        payload={"items":[{"product_id":"P-001","quantity":1}],"outcome":"delivery_issue"}
+        self.assertEqual(self.a.post("/api/customer/enter",json={"username":"city_demo"}).json()["role"],"customer")
+        self.assertEqual(self.a.post("/api/customer/checkout",json=payload).status_code,422)
+        self.assertEqual(self.a.post("/api/customer/checkout",json={**payload,"city":"Unknown city"}).status_code,400)
+        p=self.a.post("/api/customer/checkout",json={**payload,"city":"Jodhpur"}).json()
+        ref=p["checkout_id"]
+        r=self.chat(self.a,ref,"My parcel has not shipped").json()
+        self.assertIn("Jodhpur",r["reply"])
+        self.assertIn("warehouse review",r["reply"])
+        self.assertEqual(r["corrective_action"]["estimated_date"],(date.today()+timedelta(days=5)).isoformat())
+        reply=self.chat(self.a,ref,"When will it arrive?",r["ticket_id"]).json()
+        self.assertIn("Jodhpur",reply["reply"])
+        self.assertEqual(self.a.post("/api/customer/logout").json()["role"],"guest")
+        self.assertEqual(self.b.post("/api/customer/enter",json={"username":"CITY_DEMO"}).json()["role"],"customer")
+        row=self.b.get("/api/customer/orders").json()["orders"][0]
+        self.assertEqual((row["checkout_id"],row["destination_city"],row["destination_tier"]),(ref,"Jodhpur","Tier 2"))
+        metro=self.b.post("/api/customer/checkout",json={"items":payload["items"],"city":"Mumbai"}).json()
+        row=next(x for x in self.b.get("/api/customer/orders").json()["orders"] if x["checkout_id"]==metro["checkout_id"])
+        self.assertEqual(row["shipment_eta"],(date.today()+timedelta(days=3)).isoformat())
+        self.assertEqual(row["destination_tier"],"Tier 1")
+
+    def test_password_protected_account_cannot_be_opened_with_username_only(self):
+        self.assertEqual(self.a.post("/api/customer/enter",json={"username":"protected_demo","password":"demo-password"}).status_code,200)
+        self.assertEqual(self.b.post("/api/customer/enter",json={"username":"protected_demo"}).status_code,401)
+        self.assertEqual(self.b.post("/api/customer/enter",json={"username":"protected_demo","password":"demo-password"}).status_code,200)

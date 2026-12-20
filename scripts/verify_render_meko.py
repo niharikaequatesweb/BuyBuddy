@@ -8,6 +8,7 @@ from http.cookiejar import CookieJar
 from urllib.error import HTTPError
 from pathlib import Path
 import time
+import uuid
 
 BASE="https://buybuddy-niharika-demo.onrender.com"
 class NoRedirect(HTTPRedirectHandler):
@@ -35,11 +36,59 @@ def main():
     cfg=request("GET","/api/config")
     check(cfg.get("memory_mode")=="meko" and cfg.get("llm_configured") is True and cfg.get("snapshot_enabled") is True and cfg.get("operational_backend")=="sqlite","Live configuration mismatch")
     print("PASS: live Meko mode, LLM configuration, SQLite and snapshots enabled.")
+    if mode=="verify-customer-city":
+        storage=request("GET","/api/storage")
+        check(storage.get("state")=="synced" and storage.get("guest_writes_available") is True and storage.get("snapshot_bytes",float("inf"))+9*900000<storage.get("snapshot_budget_bytes",0),"Storage capacity or live backup not verified; no synthetic writes attempted")
+        print("PASS: live verified backup and bounded storage capacity.")
+        providers=request("POST","/api/check")
+        check(providers.get("ok") is True and providers.get("mode")=="meko" and providers.get("llm_status")=="ok","Live provider connection failed")
+        print("PASS: actual live Meko and Groq connection.")
+        def shopper():
+            opener=build_opener(NoRedirect(),HTTPCookieProcessor(CookieJar()))
+            def call(method,path,body=None,expected=200):
+                req=Request(BASE+path,method=method,headers={"Content-Type":"application/json","User-Agent":"BuyBuddy-city-check/1.0"},data=json.dumps(body).encode() if body is not None else None)
+                try:
+                    with opener.open(req,timeout=120) as resp:
+                        check(resp.status==expected,"Unexpected customer status")
+                        return json.loads(resp.read())
+                except HTTPError as exc:
+                    check(exc.code==expected,"Unexpected customer endpoint HTTP "+str(exc.code))
+                    return {}
+            check(call("POST","/api/customer/session").get("role")=="guest","Guest session failed")
+            return call
+        a,b=shopper(),shopper()
+        city="Jodhpur"
+        cart={"items":[{"product_id":"P-001","quantity":1}],"outcome":"delivery_issue","city":city}
+        a("POST","/api/customer/checkout",cart,expected=403)
+        groups=a("GET","/api/customer/cities")["groups"]
+        check(any(city in x["cities"] and x["tier"]=="Tier 2" for x in groups),"City catalog not deployed")
+        username="verify_"+uuid.uuid4().hex[:10]
+        created=a("POST","/api/customer/enter",{"username":username})
+        check(created.get("role")=="customer" and created.get("backup",{}).get("state")=="verified","Username account creation or backup failed")
+        a("POST","/api/customer/checkout",{**cart,"city":"Unsupported"},expected=400)
+        purchase=a("POST","/api/customer/checkout",cart)
+        ref=purchase["checkout_id"]
+        check(purchase.get("backup",{}).get("state")=="verified","Checkout backup failed")
+        reply=a("POST","/api/customer/chat",{"checkout_id":ref,"message":"Why hasn't my parcel shipped?"})
+        check(reply.get("saved") is True and reply.get("corrective_action",{}).get("type")=="release_dispatch" and city in reply.get("reply",""),"City-aware corrective action failed")
+        row=next((x for x in request("GET","/api/investigations") if x["ticket_id"]==reply["ticket_id"]),{})
+        check(row.get("agent")=="logistics" and row.get("metrics",{}).get("memory_mode")=="meko" and row.get("path") in ("memory","first_time"),"Live Meko investigation failed")
+        check(not b("GET","/api/customer/orders")["orders"],"Guest customer order isolation failed")
+        a("POST","/api/customer/logout")
+        check(not a("GET","/api/customer/orders")["orders"],"Logout isolation failed")
+        check(b("POST","/api/customer/enter",{"username":username}).get("role")=="customer","Returning username sign-in failed")
+        order=next((r for r in b("GET","/api/customer/orders")["orders"] if r["checkout_id"]==ref),{})
+        check(order.get("destination_city")==city and order.get("destination_tier")=="Tier 2" and order.get("shipment_status")=="IN_TRANSIT" and bool(order.get("shipment_eta")),"Returning customer destination/order history failed")
+        check(any(x["ticket_id"]==reply["ticket_id"] for x in b("GET","/api/customer/history")["conversations"]),"Returning customer support history failed")
+        check(request("GET","/api/storage").get("state")=="synced","Final verified backup missing")
+        print("PASS: guest checkout denied, passwordless customer account restored in second session, city allowlist, Logistics repair, city/ETA and saved order/support history verified.")
+        print("PASS: live Meko "+row["path"]+"; verified immediate backups; no learning approval performed.")
+        return
     if mode=="verify-support-isolated":
         storage=request("GET","/api/storage")
         count=storage.get("snapshots")
         check(storage.get("state")=="synced" and bool(storage.get("latest_hash")) and type(count) is int,"Live Meko storage not verified")
-        print("PASS: live Meko backup synced; snapshots="+str(count)+", guest-write limit=35.")
+        print("PASS: live Meko backup synced; snapshots="+str(count)+", guest writes available="+str(storage.get("guest_writes_available"))+".")
         providers=request("POST","/api/check")
         check(providers.get("ok") is True and providers.get("mode")=="meko" and providers.get("llm_status")=="ok","Live Meko or Groq connection failed")
         print("PASS: deployed service has actual Meko read and verified Groq model response.")
@@ -49,7 +98,7 @@ def main():
         # Only synthetic user-owned checkouts, never payment/carrier APIs.
         storage=request("GET","/api/storage")
         count=storage.get("snapshots")
-        check(type(count) is int and count<=25,"Free demo snapshot capacity insufficient for three synthetic action tests; no writes performed")
+        check(type(count) is int and storage.get("guest_writes_available") is True and storage.get("snapshot_bytes",float("inf"))+15*900000<=storage.get("snapshot_budget_bytes",0),"Free demo snapshot capacity insufficient for three synthetic action tests; no writes performed")
         print("PASS: sufficient bounded free snapshot capacity.")
         providers=request("POST","/api/check")
         check(providers.get("ok") is True and providers.get("mode")=="meko" and providers.get("llm_status")=="ok","Live Meko or Groq connection failed")
@@ -65,7 +114,8 @@ def main():
                     with opener.open(req,timeout=120) as resp:return json.loads(resp.read())
                 except HTTPError as exc:raise RuntimeError("Synthetic support endpoint returned HTTP "+str(exc.code)+" for "+agent) from None
             check(guest("POST","/api/customer/session").get("role")=="guest","Guest session failed")
-            c=guest("POST","/api/customer/checkout",{"items":[{"product_id":"P-001","quantity":1}],"outcome":scenario})
+            check(guest("POST","/api/customer/enter",{"username":"verify_"+uuid.uuid4().hex[:10]}).get("role")=="customer","Customer login failed")
+            c=guest("POST","/api/customer/checkout",{"items":[{"product_id":"P-001","quantity":1}],"outcome":scenario,"city":"Jaipur"})
             ref=c.get("checkout_id","")
             check(re.fullmatch(r"CHK-[A-F0-9]{12}",ref) and c.get("backup",{}).get("state")=="verified",agent+" checkout backup not verified")
             d=guest("POST","/api/customer/chat",{"checkout_id":ref,"message":question})
@@ -146,7 +196,8 @@ def main():
         a("GET","/api/orders",expected=403)
         a("POST","/api/chat",{"message":"BB-1001"},expected=403)
         print("PASS: guest cannot access employee operations; no reviewer token required for guest session.")
-        cart=a("POST","/api/customer/checkout",{"items":[{"product_id":"P-001","quantity":1}],"outcome":"payment_issue"})
+        a("POST","/api/customer/enter",{"username":"verify_"+uuid.uuid4().hex[:10]})
+        cart=a("POST","/api/customer/checkout",{"items":[{"product_id":"P-001","quantity":1}],"outcome":"payment_issue","city":"Jaipur"})
         ref=cart.get("checkout_id","")
         check(re.fullmatch(r"CHK-[A-F0-9]{12}",ref) and cart.get("backup",{}).get("state")=="verified","Guest checkout backup not verified")
         check(any(r["checkout_id"]==ref for r in a("GET","/api/customer/orders")["orders"]),"Guest checkout missing")

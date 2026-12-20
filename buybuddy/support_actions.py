@@ -5,6 +5,7 @@ authority from customer text. Each action checks an independently seeded mock
 authorization event and current records inside a serialized transaction.
 """
 from contextlib import closing
+from .destinations import destination, eta_for_checkout
 from datetime import datetime, timezone, date, timedelta
 
 ACTION_INFO={
@@ -31,7 +32,8 @@ def action_reply(r):
     if kind=="reconcile_refund":
         return f"I found the confirmed settlement in the simulated payment gateway and updated your refund record. Your demo refund of ₹{r['amount']:,} is now completed (reference {r['reference']}). I didn't request a second refund."
     if kind=="release_dispatch":
-        return f"I checked the payment, stock and warehouse release approval. I removed the dispatch hold; your demo order is now in transit with tracking reference {r['reference']}. The current estimated delivery date is {r['estimated_date']}. This isn't a confirmation of delivery."
+        city=f" to {r['destination_city']}" if r.get("destination_city") else ""
+        return f"I checked the payment, stock and warehouse release approval. The warehouse review had held up your parcel. I released the dispatch hold; your demo order is now in transit{city} with tracking reference {r['reference']}. The current estimated delivery date is {r['estimated_date']}. This isn't a confirmation of delivery."
     if kind=="repair_checkout":
         if r.get("order_id"):
             return f"The demo checkout was repaired and your retry created order {r['order_id']}. There is one simulated payment for it."
@@ -85,7 +87,7 @@ class SupportActions:
             elif kind=="release_dispatch":
                 if not (paid and confirmed and not refunds and len(shipments)==1 and shipments[0]["status"]=="NOT_DISPATCHED" and shipments[0]["reason"]=="MANUAL_REVIEW_PENDING" and self._stock_ok(db,items)):return None
                 target=shipments[0]["shipment_id"]
-                eta=(date.today()+timedelta(days=5)).isoformat()
+                eta=eta_for_checkout(db,ref)
                 db.execute("UPDATE shipments SET status='IN_TRANSIT',reason='RELEASED',estimated_date=? WHERE shipment_id=?",(eta,target))
                 db.execute("INSERT INTO shipment_events VALUES (?,?,?,?)",(target+"-release",target,"IN_TRANSIT",now))
             else:
@@ -118,6 +120,7 @@ class SupportActions:
             elif kind=="release_dispatch":
                 if not (paid and confirmed and not refunds and len(shipments)==1 and shipments[0]["shipment_id"]==r["reference"] and shipments[0]["status"]=="IN_TRANSIT" and shipments[0]["reason"]=="RELEASED" and db.execute("SELECT 1 FROM shipment_events WHERE event_id=? AND status='IN_TRANSIT'",(r["reference"]+"-release",)).fetchone()):return None
                 r["estimated_date"]=shipments[0]["estimated_date"]
+                r["destination_city"]=destination(db,ref).get("city")
             else:
                 if not (len(logs)==1 and logs[0]["log_id"]==r["reference"] and logs[0]["service"]=="promo" and logs[0]["endpoint"]=="/api/v2/promo/validate" and logs[0]["http_status"]==200 and logs[0]["cache_stale"]==0 and not refunds):return None
                 if c["reconciliation"]=="READY_TO_RETRY" and not p and not order and not shipments:r["retry_ready"]=True
@@ -143,7 +146,7 @@ class SupportActions:
             db.execute("INSERT INTO orders VALUES (?,?,?,?)",(order_id,ref,"CONFIRMED",now))
             db.execute("INSERT INTO order_items SELECT ?,product_id,quantity,unit_price FROM checkout_items WHERE checkout_id=?",(order_id,ref))
             db.execute("INSERT INTO payments VALUES (?,?,?,?,?,?,?)",("PAY-"+ref[4:]+"-1",ref,c["amount"],"CAPTURED","VERIFIED","NOT_REQUESTED",now))
-            db.execute("INSERT INTO shipments VALUES (?,?,?,?,?,?)",(shipment_id,order_id,"Demo carrier","NOT_DISPATCHED",(date.today()+timedelta(days=5)).isoformat(),"NONE"))
+            db.execute("INSERT INTO shipments VALUES (?,?,?,?,?,?)",(shipment_id,order_id,"Demo carrier","NOT_DISPATCHED",eta_for_checkout(db,ref),"NONE"))
             db.execute("INSERT INTO shipment_events VALUES (?,?,?,?)",(shipment_id+"-0",shipment_id,"BOOKED",now))
             db.execute("UPDATE checkouts SET reconciliation='RETRIED' WHERE checkout_id=?",(ref,))
             return {"checkout_id":ref,"order_id":order_id,"amount":c["amount"],"synthetic":True,"already_completed":False}

@@ -70,10 +70,20 @@ def refund_status(r):
     return f"The ₹{f['amount']:,} demo refund has been initiated, but settlement is still pending. I don't have a verified credit date yet."
 
 def delivery_status(r):
-    if not r["order_id"]:return "There's no confirmed order for this checkout yet, so there is no delivery date. I can check the checkout issue first."
-    if r["shipment_status"]=="DELIVERED":return "The demo carrier records show this order was delivered. If you haven't received it, I can record a request for a specialist."
+    city=f" to {r['destination_city']}" if r.get("destination_city") else ""
+    destination=f" for {r['destination_city']}" if r.get("destination_city") else ""
+    if not r["order_id"]:return "There's no confirmed order for this checkout yet"+destination+", so there is no delivery date. I can check the checkout issue first."
+    if r["shipment_status"]=="DELIVERED":return "The demo carrier records show this order was delivered"+city+". If you haven't received it, I can record a request for a specialist."
+    eta=r.get("shipment_eta")
     if r["shipment_status"]=="IN_TRANSIT":
-        eta=f" The current estimated delivery date is {r['shipment_eta']}." if r.get("shipment_eta") else ""
-        return "The demo carrier has your parcel in transit."+eta+" That is an estimate, not confirmation of delivery."
-    eta=f" The current estimated date is {r['shipment_eta']}, but dispatch is not yet confirmed." if r.get("shipment_eta") else ""
-    return "Your order is confirmed but hasn't been dispatched."+eta
+        from datetime import date
+        overdue=bool(eta and eta<date.today().isoformat())
+        text="The demo carrier has your parcel in transit"+city+"."
+        if overdue:return text+f" The estimated delivery date ({eta}) has passed. The carrier has not provided a verified delay reason; I can connect you with a delivery specialist."
+        if eta:text+=f" The current estimated delivery date is {eta}."
+        return text+" That is an estimate, not confirmation of delivery."
+    text="Your order is confirmed"+destination+" but hasn't been dispatched."
+    if r.get("shipment_reason")=="MANUAL_REVIEW_PENDING":text+=" The verified warehouse review is holding up dispatch."
+    else:text+=" The carrier booking has not been dispatched yet."
+    if eta:text+=f" The current estimated date is {eta}, but dispatch is not yet confirmed."
+    return text

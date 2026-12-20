@@ -28,7 +28,7 @@ class FakeArtifacts:
             return httpx.Response(201,json={"data":{"content_hash":digest}})
         if "q" in req.url.params:
             if self.fail_list:return httpx.Response(503)
-            return httpx.Response(200,json={"data":{"artifacts":[{"filename":name,"content_hash":key} for key,(name,body) in self.rows.items() if req.url.params["q"] in name]}})
+            return httpx.Response(200,json={"data":{"artifacts":[{"filename":name,"content_hash":key,"size_bytes":len(body)} for key,(name,body) in self.rows.items() if req.url.params["q"] in name]}})
         digest=req.url.path.rsplit("/",1)[-1]
         if self.fail_read:return httpx.Response(410)
         if digest not in self.rows:return httpx.Response(404)
@@ -159,7 +159,7 @@ class SnapshotTests(unittest.TestCase):
             credentials={"username":"restore_user","password":"demo-only-password"}
             account=client.post("/api/customer/register",json=credentials).json()
             self.assertEqual(account["backup"]["state"],"verified",account)
-            purchase=client.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":1}],"outcome":"payment_issue"}).json()
+            purchase=client.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":1}],"outcome":"payment_issue","city":"Jaipur"}).json()
             self.assertEqual(purchase["backup"]["state"],"verified")
             repair=client.post("/api/customer/chat",json={"checkout_id":purchase["checkout_id"],"message":"Payment deducted but no order"}).json()
             self.assertTrue(repair["saved"],repair)
@@ -174,11 +174,11 @@ class SnapshotTests(unittest.TestCase):
 
     def test_new_support_action_receipts_restore(self):
         m=self.manager("support-actions.sqlite")
-        credentials={"username":"restore_support","password":"demo-only-password"}
+        credentials={"username":"restore_support"}
         with TestClient(create_app(m.path,snapshot_manager=m)) as client:
             client.post("/api/customer/session")
             self.assertEqual(client.post("/api/customer/register",json=credentials).status_code,200)
-            p=client.post("/api/customer/checkout",json={"items":[{"product_id":"P-002","quantity":1}],"outcome":"refund_issue"}).json()
+            p=client.post("/api/customer/checkout",json={"items":[{"product_id":"P-002","quantity":1}],"outcome":"refund_issue","city":"Jaipur"}).json()
             r=client.post("/api/customer/chat",json={"checkout_id":p["checkout_id"],"message":"Please check my refund"}).json()
             self.assertTrue(r["saved"],r)
             self.assertEqual(r["corrective_action"]["type"],"reconcile_refund")
@@ -187,6 +187,24 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(restored.post("/api/customer/login",json=credentials).status_code,200)
                 order=restored.get("/api/customer/orders").json()["orders"][0]
                 self.assertEqual(order["refunds"][0]["settlement"],"CREDITED")
+                self.assertEqual(order["destination_city"],"Jaipur")
+                self.assertEqual(order["destination_tier"],"Tier 2")
                 follow=restored.post("/api/customer/chat",json={"checkout_id":p["checkout_id"],"message":"What is the status?","ticket_id":r["ticket_id"]}).json()
                 self.assertEqual(follow["kind"],"followup")
                 self.assertIn("completed",follow["reply"])
+
+
+    def test_retention_budget_preserves_all_prior_snapshots(self):
+        from buybuddy.snapshots import MAX_ARTIFACT,MAX_NAMESPACE_BYTES,RESERVED_SNAPSHOTS
+        m=self.manager("retention.sqlite");m.initialize();create_app(m.path)
+        self.assertEqual(m.sync(True)["state"],"synced")
+        first=m.last_hash
+        # Snapshot counts alone no longer block a small namespace at the old 35 cap.
+        m.snapshot_count=36;m.snapshot_bytes=36*100_000
+        self.assertTrue(m.can_accept_guest_write())
+        m.snapshot_bytes=MAX_NAMESPACE_BYTES-RESERVED_SNAPSHOTS*MAX_ARTIFACT
+        self.assertFalse(m.can_accept_guest_write())
+        self.assertIn(first,self.fake.rows)
+        restored=self.manager("retained.sqlite")
+        restored.initialize()
+        self.assertTrue(restored.restored)

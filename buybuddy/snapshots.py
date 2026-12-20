@@ -19,7 +19,11 @@ import httpx
 API = "https://api.mekodata.ai/api/v1"
 MAX_ARTIFACT = 900_000  # Stay below the inline artifact threshold.
 MAX_DATABASE = 16 * 1024 * 1024
-MAX_SNAPSHOTS = 40
+# Meko Free documents 100 MB shared storage and inactivity-based expiry.
+# Budget this namespace conservatively; never call an undocumented artifact delete.
+MAX_SNAPSHOTS = 500
+MAX_NAMESPACE_BYTES = 40_000_000
+RESERVED_SNAPSHOTS = 5
 MAGIC = b"BUYBUDDY-SNAPSHOT-V1\n"
 INTERVAL = 300
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -107,6 +111,7 @@ class SnapshotManager:
         self.last_attempt=0.0
         self.last_verified=None
         self.snapshot_count=0
+        self.snapshot_bytes=0
         self.size_bytes=0
         self.restored=False
         self.state="not_synced"
@@ -116,9 +121,15 @@ class SnapshotManager:
         return {"enabled":True,"state":self.state,"message":self.message,
                 "restored":self.restored,"last_verified_at":self.last_verified,
                 "snapshots":self.snapshot_count,"snapshot_limit":MAX_SNAPSHOTS,
-                "size_bytes":self.size_bytes,"interval_seconds":self.interval,
+                "size_bytes":self.size_bytes,"snapshot_bytes":self.snapshot_bytes,"snapshot_budget_bytes":MAX_NAMESPACE_BYTES,
+                "guest_writes_available":self.can_accept_guest_write(),"retention":"provider_expiry_latest_verified","interval_seconds":self.interval,
                 "latest_hash":self.last_hash,"namespace":self.namespace,"immediate_backups":True}
 
+    def can_accept_guest_write(self):
+        # Reserve space for employee/recovery writes; unknown artifact sizes are
+        # charged at the maximum possible size, never optimistically ignored.
+        return (self.snapshot_count<MAX_SNAPSHOTS-RESERVED_SNAPSHOTS and
+                self.snapshot_bytes+(RESERVED_SNAPSHOTS+1)*MAX_ARTIFACT<=MAX_NAMESPACE_BYTES)
     def _mac(self,data):
         return hmac.new(self.key,MAGIC+self.namespace.encode()+b"\n"+data,hashlib.sha256).hexdigest().encode()
 
@@ -159,7 +170,7 @@ class SnapshotManager:
                 if any(kind not in ("table","index") for _,kind in entries):
                     raise SnapshotError("Unexpected SQLite schema objects")
                 tables={name for name,kind in entries if kind=="table"}
-                if not REQUIRED_TABLES<=tables<=REQUIRED_TABLES|{"customer_accounts","corrective_actions","support_action_receipts"} or db.execute("PRAGMA quick_check").fetchone()!=("ok",):
+                if not REQUIRED_TABLES<=tables<=REQUIRED_TABLES|{"customer_accounts","corrective_actions","support_action_receipts","checkout_destinations"} or db.execute("PRAGMA quick_check").fetchone()!=("ok",):
                     raise SnapshotError("Snapshot schema or database integrity invalid")
                 if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise SnapshotError("Snapshot relational integrity invalid")
@@ -172,6 +183,7 @@ class SnapshotManager:
         rows=self.client.list(self.prefix)
         pattern=re.compile(re.escape(self.prefix)+r"[0-9]{8}T[0-9]{12}Z\.bin")
         candidates=[]
+        total_bytes=0
         for row in rows:
             if not isinstance(row,dict):
                 raise SnapshotError("Malformed artifact listing")
@@ -180,8 +192,11 @@ class SnapshotManager:
                 digest=row.get("content_hash")
                 if not isinstance(digest,str) or not HEX.fullmatch(digest):
                     raise SnapshotError("Snapshot listing hash missing")
+                size=row.get("size_bytes")
+                total_bytes+=size if type(size) is int and 0<size<=MAX_ARTIFACT else MAX_ARTIFACT
                 candidates.append((name,digest))
         self.snapshot_count=len(candidates)
+        self.snapshot_bytes=total_bytes
         return sorted(candidates,reverse=True)
 
     def initialize(self):
@@ -233,7 +248,7 @@ class SnapshotManager:
                     self.state="synced"
                     self.message="Current SQLite state already matches Meko; no duplicate uploaded."
                 else:
-                    if len(inventory)>=MAX_SNAPSHOTS:
+                    if len(inventory)>=MAX_SNAPSHOTS or self.snapshot_bytes+len(content)>MAX_NAMESPACE_BYTES:
                         raise SnapshotError("Demo snapshot quota reached; no paid storage requested")
                     name=self.prefix+datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")+".bin"
                     self.pending_hash=digest

@@ -49,12 +49,12 @@ class GuestSessions:
         # Bounded, single-process global and per-guest limits; do not trust forwarded IP.
         now=time.monotonic()
         while self.events and self.events[0][0]<now-3600:self.events.popleft()
-        if len(self.events)>=16 or sum(i==identity for _,i in self.events)>=6:
+        if len(self.events)>=24 or sum(i==identity for _,i in self.events)>=6:
             raise HTTPException(429,"Demo support limit reached; please try again later.")
         self.ensure_capacity(snapshots)
         self.events.append((now,identity))
     def ensure_capacity(self,snapshots):
-        if snapshots and snapshots.status()["snapshots"]>=35:
+        if snapshots and not snapshots.can_accept_guest_write():
             raise HTTPException(429,"The free demo storage budget is nearly full. Please contact the demo owner.")
 
 class CustomerAccounts:
@@ -72,8 +72,8 @@ class CustomerAccounts:
         return {"role":"customer","username":row[0],"synthetic":True} if row else {"role":"guest","synthetic":True}
     def register(self,username,password,guest):
         identity="A-"+secrets.token_hex(12)
-        salt=secrets.token_hex(16)
-        digest=self.password_hash(password,salt)
+        salt=secrets.token_hex(16) if password else ""
+        digest=self.password_hash(password,salt) if password else ""
         with closing(self.db.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM customer_accounts WHERE username=?",(username,)).fetchone():
@@ -90,9 +90,17 @@ class CustomerAccounts:
                         payload["customer_session"]=identity
                         db.execute("UPDATE investigations SET payload=? WHERE id=?",(json.dumps(payload),row["id"]))
         return identity
+    def exists(self,username):
+        with closing(self.db.connect(True)) as db:
+            return bool(db.execute("SELECT 1 FROM customer_accounts WHERE username=?",(username,)).fetchone())
     def authenticate(self,username,password):
         with closing(self.db.connect(True)) as db:
             row=db.execute("SELECT * FROM customer_accounts WHERE username=?",(username,)).fetchone()
+        if row and not row["password_hash"]:
+            if password:raise HTTPException(401,"This demo username has no password. Leave the optional password blank.")
+            return row["customer_id"]
+        if row and not password:
+            raise HTTPException(401,"This demo account is password protected. Enter its password.")
         actual=self.password_hash(password,row["salt"] if row else "0"*32)
         if not hmac.compare_digest(actual,row["password_hash"] if row else "0"*64) or not row:
             raise HTTPException(401,"Invalid demo username or password.")

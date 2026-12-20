@@ -124,7 +124,7 @@ async function refreshStorage(){
  const box=$("storage-status");box.className="";box.replaceChildren(el("strong",d.state.replaceAll("_"," ")),el("p",d.message,"muted"));
  $("storage-sync").disabled=!d.enabled;
  if(d.enabled){
-   box.append(el("p",`Verified snapshots: ${d.snapshots}/${d.snapshot_limit} · Latest size: ${Math.round(d.size_bytes/1024)} KB`));
+   box.append(el("p",`Stored snapshots: ${d.snapshots}/${d.snapshot_limit} · Storage budget: ${(d.snapshot_bytes/1000000).toFixed(1)}/${(d.snapshot_budget_bytes/1000000).toFixed(0)} MB · Latest: ${Math.round(d.size_bytes/1024)} KB`));
    box.append(el("p",`Immediate after writes · Retry interval: ${d.interval_seconds/60} min · Restored this boot: ${d.restored?"Yes":"No"}`));
    if(d.last_verified_at)box.append(el("small","Last verified: "+new Date(d.last_verified_at).toLocaleString()));
    if(d.latest_hash)box.append(el("small"," Artifact SHA-256: "+d.latest_hash));

@@ -16,10 +16,12 @@ class MultiAgentActions(unittest.TestCase):
         self.client=TestClient(self.app);self.client.post("/api/customer/session")
         self.other=TestClient(self.app);self.other.post("/api/customer/session")
         self.headers={"X-Review-Token":"test-reviewer"}
+        for c,name in ((self.client,"actions_a"),(self.other,"actions_b")):
+            self.assertEqual(c.post("/api/customer/enter",json={"username":name}).status_code,200)
     def tearDown(self):
         self.client.close();self.other.close();self.env.stop();self.tmp.cleanup()
     def purchase(self,outcome,client=None):
-        r=(client or self.client).post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":2}],"outcome":outcome})
+        r=(client or self.client).post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":2}],"outcome":outcome,"city":"Jaipur"})
         self.assertEqual(r.status_code,200,r.text);return r.json()
     def ask(self,ref,message,ticket=None,client=None):
         r=(client or self.client).post("/api/customer/chat",json={"message":message,"checkout_id":ref,"ticket_id":ticket})

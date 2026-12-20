@@ -36,7 +36,8 @@ def verify():
                     require(r.status_code==200,agent+" endpoint failed: "+str(r.status_code))
                     return r.json()
                 require(call("POST","/api/customer/session")["role"]=="guest","Guest session missing")
-                cart=call("POST","/api/customer/checkout",{"items":[{"product_id":"P-001","quantity":1}],"outcome":outcome})
+                require(call("POST","/api/customer/enter",{"username":"isolated_"+agent})["role"]=="customer","Customer login failed")
+                cart=call("POST","/api/customer/checkout",{"items":[{"product_id":"P-001","quantity":1}],"outcome":outcome,"city":"Jaipur"})
                 ref=cart["checkout_id"]
                 reply=call("POST","/api/customer/chat",{"checkout_id":ref,"message":message})
                 require(reply.get("corrective_action",{}).get("type")==action,agent+" corrective action not verified")

@@ -6,6 +6,7 @@ from pathlib import Path
 from .database import connect, is_postgres
 import uuid
 from .cases import CASES, PLAYBOOKS
+from .destinations import CITY_TIERS, destination, estimated_date, eta_for_checkout
 
 SCHEMA=Path(__file__).resolve().parent.parent/'data/operational/schema.sql'
 FEATURED=[('P-001','AeroRun Sneakers','Lightweight running shoes',2499,1),
@@ -49,13 +50,15 @@ class OperationalDB:
                 other=products[i%50];items.append((other[0],2,other[3]))
             support_id=case.id if i<=len(templates) else (f'SUP-{i:05}' if case else None)
             self.insert_checkout(db,ref,customer,items,issue,'seed',support_id,case.id if case else None, i)
-    def insert_checkout(self,db,ref,customer,items,issue,source,support_id,template_id,index=0):
+    def insert_checkout(self,db,ref,customer,items,issue,source,support_id,template_id,index=0,city=None):
         created=TODAY if source=='seed' else datetime.now(timezone.utc).isoformat()
         total=sum(q*p for _,q,p in items)
         no_order=issue in {'payment_order_mismatch','failed_payment','webhook_order_sync','checkout_502','auth_otp','cart_stale','api_timeout_search','sso_saml_error'}
         no_payment=issue in {'checkout_502','auth_otp','cart_stale','api_timeout_search','sso_saml_error'}
         reconciliation='VERIFIED' if issue=='payment_order_mismatch' else 'PENDING' if issue=='webhook_order_sync' else 'NOT_APPLICABLE'
         db.execute('INSERT INTO checkouts VALUES (?,?,?,?,?,?)',(ref,customer,created,total,reconciliation,source))
+        if city:
+            db.execute("INSERT INTO checkout_destinations VALUES (?,?,?)",(ref,city,CITY_TIERS[city]))
         db.executemany('INSERT INTO checkout_items VALUES (?,?,?,?)',[(ref,*item) for item in items])
         order_id='ORD-'+ref[4:]
         if not no_order:
@@ -74,7 +77,7 @@ class OperationalDB:
         if not no_order:
             status='NOT_DISPATCHED' if issue=='paid_order_unshipped' else 'IN_TRANSIT' if issue=='delivery_delay' else 'DELIVERED'
             if source=='store' and issue=='existing_order':status='NOT_DISPATCHED'
-            eta=(date.today()+timedelta(days=5)).isoformat() if source=='store' else '2020-01-01' if issue=='delivery_delay' else '2026-12-04'
+            eta=estimated_date(CITY_TIERS.get(city)) if source=='store' else '2020-01-01' if issue=='delivery_delay' else '2026-12-04'
             reason='MANUAL_REVIEW_PENDING' if issue=='paid_order_unshipped' else 'NONE'
             shipment='SHP-'+ref[4:]
             db.execute('INSERT INTO shipments VALUES (?,?,?,?,?,?)',(shipment,order_id,'Demo carrier',status,eta,reason))
@@ -105,9 +108,10 @@ class OperationalDB:
     def catalog(self):
         with closing(self.connect(True)) as db:
             return [dict(r) for r in db.execute('SELECT p.product_id,p.name,p.description,p.price,i.available FROM products p JOIN inventory i USING(product_id) ORDER BY product_id')]
-    def simulate(self,items,customer_id='C-0001',issue='payment_order_mismatch'):
+    def simulate(self,items,customer_id='C-0001',issue='payment_order_mismatch',city=None):
         # Only cart writes are allowed here. No external payment or inventory changes.
         if issue not in STORE_SCENARIOS:raise ValueError('Unsupported demo scenario.')
+        if city is not None and city not in CITY_TIERS:raise ValueError('Select a supported delivery city.')
         if not items or len(items)>10: raise ValueError('Choose 1–10 demo products.')
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
@@ -127,7 +131,7 @@ class OperationalDB:
             if customer_id.startswith('G-'):
                 db.execute("INSERT INTO customers VALUES (?,?,?) ON CONFLICT(customer_id) DO NOTHING",(customer_id,'Demo guest','ACTIVE'))
             template=STORE_SCENARIOS[issue]
-            self.insert_checkout(db,ref,customer_id,lines,issue,'store',ref,template)
+            self.insert_checkout(db,ref,customer_id,lines,issue,'store',ref,template,city=city)
             return {'checkout_id':ref,'amount':sum(q*p for _,q,p in lines),'currency':'INR','synthetic':True,'order_id':None if issue in {'payment_order_mismatch','checkout_502'} else 'ORD-'+ref[4:]}
     def restore_paid_order(self, ref, customer_id, ticket_id):
         """Restore only an owned, synthetic checkout with exactly one verified captured payment.
@@ -157,7 +161,7 @@ class OperationalDB:
             now=datetime.now(timezone.utc).isoformat()
             db.execute('INSERT INTO orders VALUES (?,?,?,?)',(order_id,ref,'CONFIRMED',now))
             db.execute('INSERT INTO order_items SELECT ?,product_id,quantity,unit_price FROM checkout_items WHERE checkout_id=?',(order_id,ref))
-            db.execute('INSERT INTO shipments VALUES (?,?,?,?,?,?)',(shipment_id,order_id,'Demo carrier','NOT_DISPATCHED',(date.today()+timedelta(days=5)).isoformat(),'NONE'))
+            db.execute('INSERT INTO shipments VALUES (?,?,?,?,?,?)',(shipment_id,order_id,'Demo carrier','NOT_DISPATCHED',eta_for_checkout(db,ref),'NONE'))
             db.execute('INSERT INTO shipment_events VALUES (?,?,?,?)',(shipment_id+'-0',shipment_id,'BOOKED',now))
             db.execute("UPDATE checkouts SET reconciliation='RESTORED' WHERE checkout_id=?",(ref,))
             db.execute("INSERT INTO corrective_actions VALUES (?,?,?,?,?)",(ref,ticket_id,order_id,'restore_paid_order',now))
@@ -182,9 +186,9 @@ class OperationalDB:
         with closing(self.connect(True)) as db:
             sample_sql=" OR (c.source='seed' AND st.support_id IN ("+','.join('?' for _ in samples)+"))" if samples else ""
             rows=db.execute("""SELECT c.checkout_id,c.amount,c.created_at,c.source,c.reconciliation,o.order_id,o.status,
-                st.support_id,st.template_id,sh.status shipment_status,sh.estimated_date shipment_eta FROM checkouts c
+                st.support_id,st.template_id,sh.status shipment_status,sh.estimated_date shipment_eta,sh.reason shipment_reason,d.city destination_city,d.tier destination_tier FROM checkouts c
                 LEFT JOIN orders o USING(checkout_id) LEFT JOIN support_tickets st USING(checkout_id)
-                LEFT JOIN shipments sh USING(order_id) WHERE (c.customer_id=?"""+sample_sql+
+                LEFT JOIN shipments sh USING(order_id) LEFT JOIN checkout_destinations d ON d.checkout_id=c.checkout_id WHERE (c.customer_id=?"""+sample_sql+
                 ") ORDER BY c.created_at DESC,c.checkout_id DESC LIMIT 100",(customer_id,*samples)).fetchall()
             result=[]
             for raw in rows:

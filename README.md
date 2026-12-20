@@ -272,7 +272,7 @@ local-only pending backup; do not repeat a committed operation to retry its back
 Periodic five-minute retry and graceful shutdown flush remain fallbacks. A crash before
 verification can still lose unacknowledged or pending writes; this is backup/recovery,
 not a transactional remote database. Offline maintenance scripts are not web writes. Free Meko artifacts can expire after inactivity;
-limits are bounded to 40 snapshots per namespace and 900 KB compressed per file.
+the app budgets up to 40 MB of listed namespace artifacts, at most 500 snapshots and 900 KB compressed per file; five maximum-size snapshots are reserved for employee/recovery operations. The latest verified snapshot is read back during periodic sync, while historical snapshots are left untouched to follow Meko Free's inactivity-based expiry. Missing size metadata is charged conservatively. Meko has a separate shared account storage limit; the app never deletes artifacts or upgrades a plan. Free Render may sleep, and history cannot be guaranteed if all artifacts are inaccessible after prolonged inactivity.
 No plan upgrades or paid infrastructure are requested. Do not store actual customer data.
 
 For a newly approved synthetic learning, a reviewer may explicitly opt into one-way
@@ -287,7 +287,7 @@ It uses only the dedicated CI namespace `buybuddy-niharika-ci`.
 ### Customer storefront and employee separation
 
 Open `/` for the synthetic storefront: product catalog, guest shopping bag,
-normal simulated checkout or optional payment mismatch, own orders, refunds,
+customer-only simulated checkout or optional support problem, own orders, refunds,
 and order-linked support chat. Open `/employee` for the authenticated support
 copilot and internal demo lab. In live mode all former global case/order,
 investigation, metrics, review, storage and provider-test endpoints require the
@@ -296,15 +296,14 @@ guest cookie, signed with a domain-separated HMAC. Set optional
 GUEST_SIGNING_KEY securely; otherwise REVIEW_TOKEN supplies a stable key.
 Unconfigured local development sessions reset when the process restarts.
 
-Guest checkouts use an opaque, random guest customer ID in existing SQLite
+Legacy guest checkouts use an opaque, random guest customer ID in existing SQLite
 tables, and conversations carry a guest ID in their existing investigation
 payload. No schema change is needed to restore older Meko snapshots. Only own
 purchases and a small explicitly labeled fixed set of seeded examples are
 visible. Arbitrary order/ticket lookups and employee operations are denied.
 Customer messages aren't persisted verbatim; assistant context and feedback
-are recoverable. This is a synthetic demo guest session, not production account
-authentication. Live guest writes are bounded by a per-guest and global hourly
-limit and stop near the existing snapshot cap; these process-level time limits
+are recoverable. Guests can browse and use read-only sample purchases, but new checkouts and retries require a signed-in demo customer. This is synthetic demo authentication, not production account security. Live guest writes are bounded by a per-guest and global hourly
+limit and stop near the namespace storage budget; these process-level time limits
 reset on restart. Employee access is separate; never share REVIEW_TOKEN.
 Normal checkout simulates a confirmed order; the optional issue simulates
 a captured payment with no order. No real payments, refunds or fulfillment occur.
@@ -371,3 +370,25 @@ revalidation and optional edits. The protected Render verification checks each
 agent against actual Meko and Groq, current scoped customer records, follow-ups
 and verified backups, without automatically approving learning or exceeding
 the free demo snapshot budget.
+
+
+### Username-first accounts and destination-aware delivery
+
+Guests may browse products, maintain a bag and explore sample support. At checkout,
+they must continue as a customer using a unique fictional username (3–24 letters,
+digits, hyphens or underscores). First use creates the account; later use returns to
+the same account. A password of at least eight characters is optional for new
+accounts; existing password-protected accounts always require their correct password.
+A passwordless demo username is **not secure identity verification**: anybody who
+knows it can see the corresponding synthetic history. Do not enter real personal
+information, credentials, card numbers or addresses.
+
+Select one supported Indian city at checkout. The illustrative Tier 1 / Tier 2
+service-area catalog is the server-side allowlist; unsupported cities are rejected.
+The selected city and tier persist with the checkout, including if a payment or
+technical repair subsequently creates the order. A fictional Tier 1 delivery
+estimate is three days and Tier 2 five days, not a real shipping guarantee.
+Tracking messages use the actual simulated shipment state, stored destination,
+ETA and warehouse-hold reason. Unknown delay causes are not invented. The city
+table is included in signed Meko snapshots; older backups remain restorable, and
+old purchases without destination data are not assigned invented destinations.
