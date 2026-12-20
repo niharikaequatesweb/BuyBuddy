@@ -35,6 +35,27 @@ def main():
     cfg=request("GET","/api/config")
     check(cfg.get("memory_mode")=="meko" and cfg.get("llm_configured") is True and cfg.get("snapshot_enabled") is True and cfg.get("operational_backend")=="sqlite","Live configuration mismatch")
     print("PASS: live Meko mode, LLM configuration, SQLite and snapshots enabled.")
+    if mode=="verify-repair":
+        # Read-only verification of the checkout already repaired in the live browser.
+        ref=lines[1]
+        check(bool(re.fullmatch(r"CHK-[A-F0-9]{12}",ref)),"Invalid synthetic purchase reference")
+        row=next((x for x in request("GET","/api/investigations") if x["case_id"]==ref and x.get("corrective_action")),{})
+        receipt=row.get("corrective_action",{})
+        check(receipt.get("action_type")=="restore_paid_order" and receipt.get("order_id")=="ORD-"+ref[4:],"Persisted repair receipt missing")
+        check(row.get("metrics",{}).get("memory_mode")=="meko" and row.get("metrics",{}).get("action_completed") is True,"Live Meko investigation or action missing")
+        check(row.get("path") in ("memory","first_time"),"Memory search was not successful")
+        if row.get("path")=="memory":
+            check(row.get("metrics",{}).get("tokens")==0 and bool(row.get("memory",{}).get("resolution_id")),"Live memory reuse was not verified")
+            print("PASS: the repair reused an approved Meko learning with zero model tokens.")
+        else:
+            print("PASS: live Meko search succeeded before a first-time repair.")
+        data=request("GET","/api/orders?q="+ref)
+        check(data.get("total")==1 and data["records"][0]["order_id"]==receipt["order_id"],"Current recovered order not found")
+        storage=request("GET","/api/storage")
+        check(storage.get("state")=="synced" and bool(storage.get("latest_hash")),"Meko backup not verified")
+        print("PASS: actual synthetic corrective action, current order and latest Meko snapshot verified; no additional writes.")
+        print("Human review state: "+str(row.get("review_state") or "not required"))
+        return
     if mode in ("verify-customer","verify-customer-restored"):
         if mode=="verify-customer-restored":
             ref,tid=lines[1:3]
@@ -74,8 +95,10 @@ def main():
         print("PASS: guest checkout immediately backed up; order scoped to its owner.")
         result=a("POST","/api/customer/chat",{"message":"Payment deducted but no order","checkout_id":ref})
         tid=result.get("ticket_id","")
-        check(bool(re.fullmatch(r"[a-f0-9]{12}",tid)) and result.get("saved") is True and "don't pay again" in result.get("reply",""),"Guest support response not verified")
+        check(bool(re.fullmatch(r"[a-f0-9]{12}",tid)) and result.get("saved") is True and result.get("corrective_action",{}).get("status")=="completed","Guest support response not verified")
         check(not any(k in result for k in ("events","memory","operational","metrics","customer_session")),"Internal fields leaked")
+        repaired=next((r for r in a("GET","/api/customer/orders")["orders"] if r["checkout_id"]==ref),{})
+        check(repaired.get("order_id")==result["corrective_action"]["order_id"] and len(repaired.get("payments",[]))==1,"No duplicate charge and restored order must be verified")
         row=next((r for r in request("GET","/api/investigations") if r["ticket_id"]==tid),{})
         check(row.get("path")=="memory" and row.get("metrics",{}).get("tokens")==0,"Live guest Meko reuse not verified")
         print("PASS: guest chatbot used live Meko memory and returned only customer-facing details.")
