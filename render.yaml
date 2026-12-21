@@ -1,14 +1,19 @@
 services:
   - type: web
-    name: buybuddy-logistics-agent
+    name: buybuddy-logistics
     runtime: node
     plan: free
+    region: singapore
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
-      # Configure DATABASE_URL in Render to point to BuyBuddy's existing operational database.
       - key: DATABASE_SSL
         value: "true"
+      - key: DATABASE_URL
+        fromService:
+          type: web
+          name: buybuddy-w0wm
+          envVarKey: DATABASE_URL
