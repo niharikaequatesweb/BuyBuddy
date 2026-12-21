@@ -85,6 +85,19 @@ with sync_playwright() as p:
     scenario("Payment, no order","Do not pay again")
     page.screenshot(path=str(root/"customer.png"),full_page=True)
     copilot("First-time investigation")
+    benchmark=page.request.get(base+"/api/benchmark").json()
+    if benchmark["available"]:
+        expect(page.locator("#benchmark-state")).to_have_text("Verified Meko run")
+        expect(page.locator("#benchmark-results")).to_contain_text("36 / 36")
+        page.locator(".benchmark-details summary").click()
+        expect(page.locator(".benchmark-details tbody tr")).to_have_count(36)
+        page.screenshot(path=str(root/"benchmark.png"),full_page=True)
+        page.set_viewport_size({"width":390,"height":844})
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"),"mobile benchmark overflow"
+        page.set_viewport_size({"width":1440,"height":1000})
+        page.locator(".benchmark-details summary").click()
+    else:
+        expect(page.locator("#benchmark-state")).to_have_text("Report pending")
     expect(page.locator("#trace")).to_contain_text("Technical")
     page.get_by_text("Edit learning or sharing options").click()
     page.get_by_label("Reviewer correction").select_option("1")

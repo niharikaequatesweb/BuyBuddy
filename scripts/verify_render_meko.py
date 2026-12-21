@@ -36,6 +36,29 @@ def main():
     cfg=request("GET","/api/config")
     check(cfg.get("memory_mode")=="meko" and cfg.get("llm_configured") is True and cfg.get("snapshot_enabled") is True and cfg.get("operational_backend")=="sqlite","Live configuration mismatch")
     print("PASS: live Meko mode, LLM configuration, SQLite and snapshots enabled.")
+    if mode=="verify-benchmark-dashboard":
+        expected=json.loads(Path("data/benchmarks/meko-benchmark.json").read_text())
+        # The workflow can start before Render finishes deploying the verified commit.
+        for attempt in range(60):
+            try:
+                received=request("GET","/api/benchmark")
+                if received.get("available") and received.get("report")==expected: break
+            except RuntimeError:
+                pass
+            time.sleep(10)
+        else: raise RuntimeError("Exact measured report was not available on the live service")
+        s=expected["summary"]
+        check(expected["complete"] and expected["mode"]=="meko" and s["tickets"]==36 and s["repeat_exact"]==21 and s["cross_agent"]>0 and s["human_escalations"]>0,"Benchmark evidence mismatch")
+        try:
+            with build_opener(NoRedirect()).open(Request(BASE+"/api/benchmark",headers={"User-Agent":"BuyBuddy-protected-check/1.0"}),timeout=85):
+                raise RuntimeError("Anonymous benchmark access was not blocked")
+        except HTTPError as exc:
+            check(exc.code==403,"Anonymous benchmark status not 403")
+        storage=request("GET","/api/storage")
+        check(storage.get("state")=="synced" and bool(storage.get("latest_hash")),"Live Meko storage not verified after deploy")
+        print("PASS: exact 36-ticket Meko report served to employee, anonymous access denied, live Meko backup synced.")
+        print("PASS: "+str(s["repeat_exact"])+" exact repeats; "+str(s["cross_agent"])+" cross-agent repeats; "+str(s["human_escalations"])+" human escalation cases; benchmark run "+expected["workflow_run"]+".")
+        return
     if mode=="verify-customer-city":
         storage=request("GET","/api/storage")
         check(storage.get("state")=="synced" and storage.get("guest_writes_available") is True and storage.get("snapshot_bytes",float("inf"))+9*900000<storage.get("snapshot_budget_bytes",0),"Storage capacity or live backup not verified; no synthetic writes attempted")

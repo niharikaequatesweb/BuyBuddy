@@ -194,6 +194,30 @@ class SnapshotTests(unittest.TestCase):
                 self.assertIn("completed",follow["reply"])
 
 
+    def test_mock_gateway_recovery_preserves_capture_and_corrected_order(self):
+        m=self.manager("gateway.sqlite")
+        credentials={"username":"gateway_restore"}
+        with TestClient(create_app(m.path,snapshot_manager=m)) as client:
+            client.post("/api/customer/session")
+            self.assertEqual(client.post("/api/customer/register",json=credentials).status_code,200)
+            quote=client.post("/api/customer/payment/quote",json={"items":[{"product_id":"P-002","quantity":1}],"outcome":"payment_issue","city":"Jaipur"}).json()
+            paid=client.post("/api/customer/payment/confirm",json={"payment_token":quote["payment_token"],"method":"upi"}).json()
+            self.assertEqual(paid["gateway_status"],"CAPTURED")
+            self.assertEqual(paid["backup"]["state"],"verified")
+            result=client.post("/api/customer/chat",json={"checkout_id":paid["checkout_id"],"message":"I paid but my order shows payment failed"}).json()
+            self.assertTrue(result["saved"])
+            self.assertEqual(result["corrective_action"]["type"],"restore_paid_order")
+            recovered=self.manager("gateway-recovered.sqlite");recovered.initialize()
+            app2=create_app(recovered.path)
+            with TestClient(app2) as restored:
+                self.assertEqual(restored.post("/api/customer/login",json=credentials).status_code,200)
+                order=restored.get("/api/customer/orders").json()["orders"][0]
+                self.assertEqual(order["order_id"],result["corrective_action"]["order_id"])
+                self.assertEqual(order["payments"][0]["status"],"CAPTURED")
+                with app2.state.engine.operational.connect(True) as db:
+                    row=db.execute("SELECT gateway_id,status,amount FROM gateway_transactions WHERE checkout_id=?",(paid["checkout_id"],)).fetchone()
+                    self.assertEqual((row["gateway_id"],row["status"],row["amount"]),(paid["gateway_reference"],"CAPTURED",4299))
+
     def test_retention_budget_preserves_all_prior_snapshots(self):
         from buybuddy.snapshots import MAX_ARTIFACT,MAX_NAMESPACE_BYTES,RESERVED_SNAPSHOTS
         m=self.manager("retention.sqlite");m.initialize();create_app(m.path)
