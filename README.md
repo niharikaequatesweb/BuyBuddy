@@ -392,3 +392,14 @@ Tracking messages use the actual simulated shipment state, stored destination,
 ETA and warehouse-hold reason. Unknown delay causes are not invented. The city
 table is included in signed Meko snapshots; older backups remain restorable, and
 old purchases without destination data are not assigned invented destinations.
+
+## Logistics demo workspace
+
+The employee workspace includes a separate Logistics control centre at `/logistics`. It uses the same operational database and requires no Shiprocket credentials.
+
+- Search existing synthetic orders and shipment records.
+- Dispatch an order awaiting fulfilment in demo mode.
+- View a simulated tracking timeline and illustrative map checkpoints.
+- Mark an in-transit demo shipment delivered.
+
+The demo writes are stored in the operational database. Tracking points are explicitly simulated and are not courier scans or live GPS. No courier pickup, customer notification, payment, or refund provider is contacted. The optional real-carrier integration is not enabled in this branch.
