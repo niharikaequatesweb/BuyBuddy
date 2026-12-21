@@ -1,0 +1,78 @@
+name: Two-agent validation and deployment
+on:
+  push:
+    branches: [integration/niharika-khushboo, ci/niharika-khushboo-deploy]
+  pull_request:
+    branches: [integration/niharika-khushboo]
+  workflow_dispatch:
+    inputs:
+      agent:
+        description: Agent to deploy
+        type: choice
+        options: [finance, logistics]
+        required: true
+      confirm:
+        description: Type DEPLOY to authorize
+        required: true
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feature_niharika
+          path: finance
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/logistics-agent
+          path: logistics
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r finance/requirements.txt pytest httpx
+      - run: python -m pytest -q tests/test_shared_logistics.py
+        working-directory: finance
+      - run: node --check server.js && node --test test/shared-api.test.js
+        working-directory: logistics
+      - name: Record tested revisions
+        run: |
+          echo "Finance: $(git -C finance rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Logistics: $(git -C logistics rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+  deploy:
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm == 'DEPLOY' && github.ref == 'refs/heads/integration/niharika-khushboo'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.agent }}
+    concurrency:
+      group: buybuddy-deploy-${{ inputs.agent }}
+      cancel-in-progress: false
+    steps:
+      - name: Trigger configured Render service
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          test -n "$HOOK" || { echo "Missing environment deployment hook"; exit 1; }
+          case "$HOOK" in https://api.render.com/deploy/*) ;; *) echo "Invalid hook host"; exit 1;; esac
+          curl --silent --show-error --fail --max-time 30 --output /dev/null --request POST "$HOOK"
+      - name: Probe configured service
+        env:
+          HEALTH_URL: ${{ vars.HEALTH_URL }}
+        run: |
+          case "$HEALTH_URL" in https://*.onrender.com/*) ;; *) echo "Invalid health URL"; exit 1;; esac
+          sleep 30
+          for i in $(seq 1 18); do
+            if curl --silent --fail --max-time 15 --output /dev/null "$HEALTH_URL"; then
+              echo "Endpoint responded successfully; deployed revision is not verified."
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "Health probe failed; inspect Render and manually roll back if necessary."
+          exit 1
