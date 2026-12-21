@@ -1,0 +1,18 @@
+name: Logistics shared adapter tests
+on:
+  pull_request:
+    branches: [feat/logistics-agent]
+  push:
+    branches: [fix/logistics-shared-api]
+permissions:
+  contents: read
+jobs:
+  adapter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check server.js
+      - run: node --test test/shared-api.test.js
