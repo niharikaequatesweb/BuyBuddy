@@ -6,9 +6,15 @@ const crypto = require("crypto");
 const { registerLogisticsRoutes } = require("./logistics-agent");
 const { registerMcpRoutes } = require("./mcp-server");
 
-if (!process.env.DATABASE_URL) throw new Error("Set DATABASE_URL to the existing BuyBuddy PostgreSQL database.");
+
 const app = express();
 const PORT = process.env.PORT || 10000;
+if (process.env.LOGISTICS_DATA_MODE === "shared") {
+  app.use(express.json({limit:"1mb"}));
+  require("./shared-api").registerShared(app);
+  app.listen(PORT,()=>console.log("Shared logistics server listening on "+PORT));
+} else {
+if (!process.env.DATABASE_URL) throw new Error("Set DATABASE_URL for legacy mode.");
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined
@@ -168,3 +174,4 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: "Server error. Check Render logs." });
 });
 initTrackingEvents().then(() => app.listen(PORT, () => console.log("BuyBuddy Logistics Agent listening on " + PORT))).catch(err => { console.error("Tracking event schema initialization failed", err); process.exit(1); });
+}
