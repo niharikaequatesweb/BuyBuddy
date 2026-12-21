@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BuyBuddy · Logistics workspace</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/logistics.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script defer src="/static/logistics.js"></script>
+</head>
+<body>
+<header class="top"><a class="brand" href="/" aria-label="BuyBuddy home"><span class="logo">B<span>↗</span></span><span><b>buybuddy</b><small>Logistics workspace</small></span></a><nav><a class="secondary" href="/employee">Employee workspace</a><a class="secondary" href="/">Customer store</a></nav><span class="tag">DEMO MODE</span></header>
+<main class="logistics-main">
+<section class="logistics-hero"><div><div class="eyebrow">BUYBUDDY / FULFILMENT</div><h1>Logistics control centre<span>.</span></h1><p>Manage dispatches, follow demo shipment journeys and review delivery events.</p></div><button id="log-refresh" class="secondary">↻ Refresh</button></section>
+<section id="log-auth" class="panel log-auth"><h3>Employee access</h3><p class="muted">Use the same reviewer token configured for your BuyBuddy employee workspace. It is used only for this page session.</p><form id="log-auth-form" class="log-search"><input id="log-token" type="password" autocomplete="off" placeholder="Reviewer token"><button class="approve" type="submit">Unlock logistics</button></form><p id="log-auth-message" class="muted"></p></section>
+<section id="log-content" hidden>
+<div class="log-kpis" id="log-kpis"></div>
+<nav class="log-tabs" aria-label="Logistics sections"><button class="active" data-log-tab="orders">Orders & Dispatch</button><button data-log-tab="tracking">Shipment Tracking</button></nav>
+<section id="log-orders-panel" class="panel log-panel">
+<div class="log-panel-head"><div><div class="eyebrow">FULFILMENT QUEUE</div><h2>Orders & dispatch</h2><p class="muted">Dispatch is simulated. No courier booking, pickup or customer notification is made.</p></div><form id="log-search-form" class="log-search"><input id="log-search" placeholder="Search order, shipment or city"><button class="secondary">Search</button></form></div>
+<div class="log-table-wrap"><table class="log-table"><thead><tr><th>Order</th><th>Shipment</th><th>Destination</th><th>Order value</th><th>Status</th><th>Action</th></tr></thead><tbody id="log-order-rows"><tr><td colspan="6">Loading orders…</td></tr></tbody></table></div>
+</section>
+<section id="log-tracking-panel" class="panel log-panel" hidden>
+<div class="eyebrow">DEMO TRACKING</div><h2>Track a shipment</h2><p class="muted">Enter a shipment ID such as SHP-0001. The map uses clearly labelled sample coordinates.</p>
+<form id="log-track-form" class="log-search"><input id="log-track-id" placeholder="Shipment ID or order ID" required><button class="approve">Track shipment</button></form>
+<div id="log-track-summary" class="log-track-summary">Shipment details will appear here.</div>
+<div id="log-map" class="log-map"><div class="log-map-empty">Track a shipment to view its simulated journey.</div></div>
+<div id="log-events" class="log-events"></div>
+</section>
+<div class="log-disclaimer">Demo environment: route points, scan events and delivery statuses are simulated. They are not live courier updates or GPS positions. Real Shiprocket integration can be added later.</div>
+</section>
+</main>
+</body></html>
