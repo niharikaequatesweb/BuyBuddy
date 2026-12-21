@@ -3,7 +3,7 @@ services:
     name: buybuddy-logistics
     runtime: node
     plan: free
-    region: singapore
+    region: oregon
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
