@@ -135,5 +135,61 @@ function registerLogisticsRoutes(app, pool) {
     const o = r.rows[0];
     return res.json({ order: o, reply: `Order ${id}: ${o.status}; tracking ${o.tracking_number || "not linked"}.${o.delay_alert ? " Delay: " + o.delay_alert : ""}` });
   }));
+  // Ported specialist routing pattern from feature_niharika, grounded only in
+  // the existing BuyBuddy PostgreSQL orders table. Missing finance/technical
+  // ledgers are reported as unavailable; the agent never invents evidence.
+  app.get("/api/agents/capabilities", (_req, res) => res.json({
+    agents: [
+      { id: "finance", name: "Finance Agent", source: "orders.total + refund fields", limitations: ["No payment transaction ledger is connected", "No live payment gateway or bank lookup"] },
+      { id: "technical", name: "Technical Agent", source: "existing order record", limitations: ["No technical_logs or checkout diagnostics table is connected"] },
+      { id: "logistics", name: "Logistics Agent", source: "orders + shipment tracking", limitations: ["Real courier tracking requires Shiprocket credentials and a valid AWB"] }
+    ],
+    orchestration: "intent routing with explicit specialist selection",
+    memory: "Meko shared memory is not configured in this Node service"
+  }));
+  app.post("/api/agents/chat", route(async (req, res) => {
+    const message = String(req.body.message || "").trim();
+    const requested = String(req.body.agent || "auto").toLowerCase();
+    if (!message) return res.status(400).json({ error: "Enter a message." });
+    if (!["auto", "finance", "technical", "logistics"].includes(requested)) return res.status(400).json({ error: "Choose Finance, Technical, Logistics or Auto." });
+    const q = message.toLowerCase();
+    let agent = requested;
+    if (agent === "auto") {
+      if (/refund|payment|paid|charge|billing|transaction|money/.test(q)) agent = "finance";
+      else if (/error|bug|checkout|website|login|crash|technical|not working/.test(q)) agent = "technical";
+      else agent = "logistics";
+    }
+    const match = message.match(/(?:order\\s*#?\\s*|#)(\\d+)/i) || message.match(/\\b(\\d{1,12})\\b/);
+    if (!match) {
+      const prompts = {
+        finance: "Finance Agent selected. Share the BuyBuddy order ID so I can check the total and any refund fields stored on that order. Payment-provider verification is not connected.",
+        technical: "Technical Agent selected. Share the BuyBuddy order ID so I can verify whether its order record exists. Application logs and checkout diagnostics are not connected.",
+        logistics: "Logistics Agent selected. Share the BuyBuddy order ID or AWB to check dispatch and tracking."
+      };
+      return res.json({ agent, reply: prompts[agent], evidence: [], humanReview: true });
+    }
+    const id = match[1];
+    const r = await pool.query(
+      "SELECT id,customer_name,item_name,quantity,unit_price,shipping_fee,total,status,tracking_number,carrier,created_at,shipped_at,delivered_at,delay_alert,return_requested_at,return_tag,return_reason,inspection_status,refund_status,refund_amount FROM orders WHERE id::text=$1",
+      [id]
+    );
+    if (!r.rowCount) return res.status(404).json({ agent, error: "Order not found in the connected BuyBuddy orders table." });
+    const o = r.rows[0];
+    let reply;
+    if (agent === "finance") {
+      reply = `Finance Agent checked order ${id}. The order total recorded is ₹${Number(o.total || 0).toLocaleString("en-IN")}.`;
+      if (o.refund_status) reply += ` Refund field: ${o.refund_status}; recorded amount ₹${Number(o.refund_amount || 0).toLocaleString("en-IN")}.`;
+      else reply += " No refund is recorded on this order.";
+      reply += " The connected database does not expose a payment transaction ledger, so I cannot verify capture, bank settlement or payment-provider status. Human Finance review is required before any real-money action.";
+    } else if (agent === "technical") {
+      reply = `Technical Agent verified that order ${id} exists. Current stored order status: ${o.status}. The service does not have the Technical branch's technical_logs, checkout or gateway diagnostic tables, so it cannot diagnose application errors from this record alone. Escalate with the error message and application logs; no database repair was attempted.`;
+    } else {
+      reply = `Logistics Agent checked order ${id}: ${o.status}. ${o.tracking_number ? "Tracking reference: " + o.tracking_number + " (" + (o.carrier || "carrier not recorded") + ")." : "No tracking reference is linked yet."}`;
+      if (o.delay_alert) reply += " Delay alert: " + o.delay_alert + ".";
+      if (o.return_tag) reply += " Return tag: " + o.return_tag + "; inspection: " + (o.inspection_status || "pending") + ".";
+    }
+    res.json({ agent, order: o, reply, evidence: ["Existing BuyBuddy PostgreSQL orders row"], humanReview: agent !== "logistics" });
+  }));
+
 }
 module.exports = { registerLogisticsRoutes };
