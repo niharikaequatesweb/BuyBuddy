@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ConfigDict
 from typing import Literal
+from datetime import datetime, timedelta, timezone
 from .cases import CASES, TECH_METADATA
 from .store import Store
 from .memory import LocalMemory, MekoMemory
@@ -148,6 +149,32 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
     def orders(q:str=Query(default="",max_length=40),limit:int=Query(default=20,ge=1,le=50),offset:int=Query(default=0,ge=0,le=100000),x_review_token:str|None=Header(default=None)):
         protect(x_review_token)
         return engine.operational.order_list(q,limit,offset)
+    @app.get("/logistics")
+    def logistics_page():return FileResponse(ROOT/"static/logistics.html")
+    @app.get("/api/logistics/summary")
+    def logistics_summary(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        return engine.operational.logistics_summary()
+    @app.get("/api/logistics/orders")
+    def logistics_orders(q:str=Query(default="",max_length=40),x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        return engine.operational.logistics_orders(q)
+    @app.post("/api/logistics/orders/{order_id}/dispatch-demo")
+    async def logistics_dispatch_demo(order_id:str,x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        try:return await durable_write(lambda: asyncio.to_thread(engine.operational.dispatch_demo,order_id))
+        except ValueError as exc:raise HTTPException(409,str(exc)) from None
+    @app.post("/api/logistics/shipments/{shipment_id}/deliver-demo")
+    async def logistics_deliver_demo(shipment_id:str,x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        try:return await durable_write(lambda: asyncio.to_thread(engine.operational.deliver_demo,shipment_id))
+        except ValueError as exc:raise HTTPException(409,str(exc)) from None
+    @app.get("/api/logistics/track/{shipment_ref}")
+    def logistics_track(shipment_ref:str,x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        result=engine.operational.track_demo(shipment_ref)
+        if not result:raise HTTPException(404,"Shipment or demo tracking number not found.")
+        return result
     @app.post("/api/checkout/simulate")
     async def simulate_checkout(payload:CheckoutInput,x_review_token:str|None=Header(default=None)):
         # Live mode keeps server-side demo writes behind the existing token.
