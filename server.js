@@ -4,6 +4,7 @@ const { Pool } = require("pg");
 const path = require("path");
 const crypto = require("crypto");
 const { registerLogisticsRoutes } = require("./logistics-agent");
+const { registerMcpRoutes } = require("./mcp-server");
 
 if (!process.env.DATABASE_URL) throw new Error("Set DATABASE_URL to the existing BuyBuddy PostgreSQL database.");
 const app = express();
@@ -159,6 +160,7 @@ app.post("/api/courier-events", route(async (req, res) => {
   finally { client.release(); }
 }));
 registerLogisticsRoutes(app, pool);
+registerMcpRoutes(app, pool);
 
 app.use("/api", (_req, res) => res.status(404).json({ error: "API endpoint not found." }));
 app.use((err, _req, res, _next) => {
