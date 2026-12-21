@@ -30,7 +30,7 @@ function registerShared(app, env=process.env) {
   app.get("/api/orders/:id",route(req=>adapter.order(req.params.id)));
   app.get("/api/orders/:id/events",route(req=>adapter.events(req.params.id)));
   app.post("/api/orders/:id/:action",route(req=>{
-    if(!["pack","ship","deliver","delay-alert"].includes(req.params.action)) throw failure(409,"Action requires separate approval or is unsupported");
+    if(!["pack","ship","deliver"].includes(req.params.action)) throw failure(409,"Action requires separate approval or is unsupported");
     const key=req.get("idempotency-key"), status=req.body?.expected_status;
     if(!key || key.length>128 || typeof status!=="string" || !status) throw failure(400,"Idempotency-Key and expected_status required");
     return adapter.action(req.params.id,req.params.action,status,key);
