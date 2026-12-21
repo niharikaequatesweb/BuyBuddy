@@ -391,6 +391,8 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
             known={r["resolution_id"] for r in records}
             records += [r for r in store.local_memories() if r["resolution_id"] not in known]
         return {"mode":provider.mode,"records":records,"scope":"Confirmed application writes; not a full provider inventory."}
+    from .shared_logistics import register as register_shared_logistics
+    register_shared_logistics(app,target,durable_write)
     return app
 app=create_app()
 
