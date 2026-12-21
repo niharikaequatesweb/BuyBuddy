@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import asyncio
+import json
 import hmac
 import os
 import re
@@ -22,6 +23,7 @@ from .customer import GuestSessions, CustomerAccounts, SAMPLE_CASES, REFS, safe_
 from .conversation import HUMAN, opening, followup, delivery_status, topic
 from .destinations import CITIES, CITY_TIERS
 from .support_actions import action_reply
+from .gateway import MockGateway
 
 ROOT=Path(__file__).resolve().parent.parent
 load_dotenv(ROOT/".env")
@@ -112,6 +114,7 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         if requires_token() and not authorized(token):
             raise HTTPException(403,"Employee reviewer token is required.")
     guests=GuestSessions(os.getenv("GUEST_SIGNING_KEY") or os.getenv("REVIEW_TOKEN"))
+    gateway=MockGateway(engine.operational,guests.key)
     accounts=CustomerAccounts(engine.operational,os.getenv("GUEST_SIGNING_KEY") or os.getenv("REVIEW_TOKEN") or "")
     @app.get("/")
     def index():return FileResponse(ROOT/"static/index.html")
@@ -264,6 +267,24 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
             return {k:result[k] for k in ("checkout_id","amount","currency","order_id","synthetic","backup") if k in result}
         except ValueError as exc:
             raise HTTPException(400,str(exc)) from None
+    @app.post("/api/customer/payment/quote")
+    def payment_quote(payload:GuestCheckout,request:Request):
+        identity=require_customer(request)
+        try:return gateway.quote(identity,[i.model_dump() for i in payload.items],payload.city,payload.outcome)
+        except ValueError as exc:raise HTTPException(400,str(exc)) from None
+    class GatewayPayment(BaseModel):
+        model_config=ConfigDict(extra="forbid")
+        payment_token:str=Field(min_length=10,max_length=4096)
+        method:Literal["upi","card","netbanking"]
+    @app.post("/api/customer/payment/confirm")
+    async def payment_confirm(payload:GatewayPayment,request:Request):
+        identity=require_customer(request)
+        guests.consume(identity,snapshots)
+        async def run():
+            guests.ensure_capacity(snapshots)
+            return await asyncio.to_thread(gateway.confirm,identity,payload.payment_token,payload.method)
+        try:return await durable_write(run)
+        except ValueError as exc:raise HTTPException(400,str(exc)) from None
     class RetryInput(BaseModel):
         model_config=ConfigDict(extra="forbid")
         checkout_id:str=Field(min_length=1,max_length=24)
@@ -351,6 +372,17 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
     def metrics(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)
         return engine.metrics()
+    @app.get("/api/benchmark")
+    def benchmark(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        path=ROOT/"data/benchmarks/meko-benchmark.json"
+        if not path.exists():return {"available":False}
+        try:
+            report=json.loads(path.read_text(encoding="utf-8"))
+            if report.get("schema")!=1 or report.get("mode")!="meko" or not isinstance(report.get("rows"),list):
+                raise ValueError("Unexpected report schema")
+        except (ValueError,OSError):return {"available":False}
+        return {"available":True,"report":report}
     @app.get("/api/memory")
     def memory_records(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)

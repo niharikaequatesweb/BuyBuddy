@@ -23,3 +23,15 @@ CREATE TABLE IF NOT EXISTS corrective_actions(checkout_id TEXT PRIMARY KEY REFER
 CREATE TABLE IF NOT EXISTS support_action_receipts(checkout_id TEXT PRIMARY KEY REFERENCES checkouts(checkout_id),ticket_id TEXT UNIQUE NOT NULL,action_type TEXT NOT NULL,reference TEXT NOT NULL,completed_at TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS checkout_destinations(checkout_id TEXT PRIMARY KEY REFERENCES checkouts(checkout_id),city TEXT NOT NULL,tier TEXT NOT NULL CHECK(tier IN ('Tier 1','Tier 2')));
+
+-- Independent mock gateway ledger. Commerce payment projections can lag this
+-- ledger. No bank/card numbers, UPI identifiers or real credentials are stored.
+CREATE TABLE IF NOT EXISTS gateway_transactions(
+ gateway_id TEXT PRIMARY KEY,
+ intent_id TEXT UNIQUE NOT NULL,
+ checkout_id TEXT UNIQUE NOT NULL REFERENCES checkouts(checkout_id),
+ method TEXT NOT NULL CHECK(method IN ('upi','card','netbanking')),
+ amount INTEGER NOT NULL CHECK(amount>0),
+ status TEXT NOT NULL CHECK(status IN ('CAPTURED','NOT_CHARGED','DECLINED')),
+ created_at TEXT NOT NULL
+);

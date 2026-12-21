@@ -28,7 +28,7 @@ TEMPLATES={"reconcile_refund":"BB-4001","release_dispatch":"BB-7002","repair_che
 def action_reply(r):
     kind=r["action_type"]
     if kind=="restore_paid_order":
-        return f"I restored your missing demo order {r['order_id']} using the payment already captured. No new charge was made. Your order is confirmed and ready for dispatch processing."
+        return f"I verified the captured payment against the records, corrected the payment status and restored your missing demo order {r['order_id']} using the payment already captured. No new charge was made. Your order is confirmed and ready for dispatch processing."
     if kind=="reconcile_refund":
         return f"I found the confirmed settlement in the simulated payment gateway and updated your refund record. Your demo refund of ₹{r['amount']:,} is now completed (reference {r['reference']}). I didn't request a second refund."
     if kind=="release_dispatch":
@@ -59,6 +59,9 @@ class SupportActions:
         refunds=self.op._rows(db,'SELECT r.* FROM refunds r JOIN payments p USING(payment_id) WHERE p.checkout_id=?',ref)
         shipments=self.op._rows(db,'SELECT * FROM shipments WHERE order_id=?',order["order_id"]) if order else []
         logs=self.op._rows(db,'SELECT * FROM technical_logs WHERE checkout_id=?',ref)
+        gateway=db.execute("SELECT status,amount FROM gateway_transactions WHERE checkout_id=?",(ref,)).fetchone()
+        if gateway and gateway["amount"]!=c["amount"]:return None
+        if gateway and gateway["status"] != ("NOT_CHARGED" if kind=="repair_checkout" and c["reconciliation"]!="RETRIED" else "CAPTURED"):return None
         paid=(len(p)==1 and p[0]["status"]=="CAPTURED" and p[0]["authorization"]=="VERIFIED" and p[0]["amount"]==c["amount"] and p[0]["refund_eligibility"]=="NOT_REQUESTED")
         confirmed=bool(order and order["status"]=="CONFIRMED" and items==order_items)
         return c,p,items,order,refunds,shipments,logs,paid,confirmed
@@ -148,5 +151,6 @@ class SupportActions:
             db.execute("INSERT INTO payments VALUES (?,?,?,?,?,?,?)",("PAY-"+ref[4:]+"-1",ref,c["amount"],"CAPTURED","VERIFIED","NOT_REQUESTED",now))
             db.execute("INSERT INTO shipments VALUES (?,?,?,?,?,?)",(shipment_id,order_id,"Demo carrier","NOT_DISPATCHED",eta_for_checkout(db,ref),"NONE"))
             db.execute("INSERT INTO shipment_events VALUES (?,?,?,?)",(shipment_id+"-0",shipment_id,"BOOKED",now))
+            db.execute("UPDATE gateway_transactions SET status='CAPTURED' WHERE checkout_id=? AND status='NOT_CHARGED'",(ref,))
             db.execute("UPDATE checkouts SET reconciliation='RETRIED' WHERE checkout_id=?",(ref,))
             return {"checkout_id":ref,"order_id":order_id,"amount":c["amount"],"synthetic":True,"already_completed":False}

@@ -148,14 +148,23 @@ class OperationalDB:
             payments=self._rows(db,'SELECT * FROM payments WHERE checkout_id=?',ref)
             items=self._rows(db,'SELECT * FROM checkout_items WHERE checkout_id=?',ref)
             hooks=self._rows(db,'SELECT * FROM webhook_events WHERE checkout_id=?',ref)
-            if (record['reconciliation']!='VERIFIED' or len(payments)!=1 or not items
+            gateway=db.execute("SELECT * FROM gateway_transactions WHERE checkout_id=?",(ref,)).fetchone()
+            # The new mock gateway is independent of the stale merchant ledger.
+            # Existing legacy checkouts retain the old verified reconciliation path.
+            gateway_verified=bool(gateway and gateway["status"]=="CAPTURED" and gateway["amount"]==record["amount"]
+                and record["reconciliation"]=="GATEWAY_CHECK_REQUIRED" and len(payments)==1 and payments[0]["status"]=="FAILED"
+                and any(h["event_type"]=="ORDER_CREATE" and h["status"]=="FAILED_SYNC" for h in hooks))
+            legacy_verified=not gateway and record["reconciliation"]=="VERIFIED" and len(payments)==1 and payments[0]["status"]=="CAPTURED" and any(h["event_type"]=="ORDER_CREATE" and h["status"]=="RECONCILED" for h in hooks)
+            if (not (gateway_verified or legacy_verified) or len(payments)!=1 or not items
                 or sum(i['quantity']*i['unit_price'] for i in items)!=record['amount']
-                or payments[0]['status']!='CAPTURED' or payments[0]['authorization']!='VERIFIED'
+                or payments[0]['authorization']!='VERIFIED'
                 or payments[0]['amount']!=record['amount'] or payments[0]['refund_eligibility']!='NOT_REQUESTED'
-                or not any(h['event_type']=='ORDER_CREATE' and h['status']=='RECONCILED' for h in hooks)
                 or db.execute('SELECT 1 FROM orders WHERE checkout_id=?',(ref,)).fetchone()
                 or db.execute('SELECT 1 FROM refunds WHERE payment_id=?',(payments[0]['payment_id'],)).fetchone()):
                 return None
+            if gateway_verified:
+                db.execute("UPDATE payments SET status='CAPTURED' WHERE payment_id=?",(payments[0]["payment_id"],))
+                db.execute("UPDATE webhook_events SET status='RECONCILED' WHERE checkout_id=? AND event_type='ORDER_CREATE'",(ref,))
             order_id='ORD-'+ref[4:]
             shipment_id='SHP-'+ref[4:]
             now=datetime.now(timezone.utc).isoformat()
@@ -177,6 +186,8 @@ class OperationalDB:
             purchased=db.execute('SELECT product_id,quantity,unit_price FROM order_items WHERE order_id=? ORDER BY product_id',(receipt['order_id'],)).fetchall()
             payments=self._rows(db,'SELECT * FROM payments WHERE checkout_id=?',record['checkout_id'])
             if not items or [dict(r) for r in items]!=[dict(r) for r in purchased] or len(payments)!=1 or payments[0]['status']!='CAPTURED' or payments[0]['authorization']!='VERIFIED' or payments[0]['amount']!=record['amount'] or record['order_status']!='CONFIRMED':return None
+            gateway=db.execute("SELECT status,amount FROM gateway_transactions WHERE checkout_id=?",(record["checkout_id"],)).fetchone()
+            if gateway and (gateway["status"]!="CAPTURED" or gateway["amount"]!=record["amount"]):return None
             if sum(r["quantity"]*r["unit_price"] for r in items)!=record["amount"]:return None
             if db.execute("SELECT 1 FROM refunds WHERE payment_id=?",(payments[0]["payment_id"],)).fetchone():return None
             if not db.execute('SELECT 1 FROM shipments WHERE order_id=?',(receipt['order_id'],)).fetchone():return None
@@ -234,6 +245,7 @@ class OperationalDB:
             if not record: return None
             cid=record['checkout_id']
             p=self._rows(db,'SELECT payment_id,status,amount,"authorization",refund_eligibility FROM payments WHERE checkout_id=? ORDER BY payment_id',cid)
+            gateway=db.execute("SELECT gateway_id,status,amount,method FROM gateway_transactions WHERE checkout_id=?",(cid,)).fetchone()
             refunds=self._rows(db,'SELECT r.refund_id,r.amount,r.status,r.settlement FROM refunds r JOIN payments p USING(payment_id) WHERE p.checkout_id=?',cid)
             logs=self._rows(db,'SELECT * FROM technical_logs WHERE checkout_id=? ORDER BY log_id',cid)
             hooks=self._rows(db,'SELECT webhook_id,event_type,status FROM webhook_events WHERE checkout_id=?',cid)
@@ -246,7 +258,11 @@ class OperationalDB:
         else: conditions.add('no_capture')
         if record['order_id'] and record['order_status']=='CONFIRMED': conditions.add('order_exists')
         elif not record['order_id']: conditions.add('missing_order')
-        if record['reconciliation']=='VERIFIED':conditions.add('reconciliation_verified')
+        gateway_mismatch=bool(gateway and case.issue=="payment_order_mismatch" and gateway["status"]=="CAPTURED" and gateway["amount"]==record["amount"] and len(p)==1 and p[0]["status"]=="FAILED" and p[0]["authorization"]=="VERIFIED" and p[0]["amount"]==record["amount"] and record["reconciliation"]=="GATEWAY_CHECK_REQUIRED" and any(h["event_type"]=="ORDER_CREATE" and h["status"]=="FAILED_SYNC" for h in hooks))
+        if gateway_mismatch:
+            conditions.discard("no_capture")
+            conditions.update(("captured","reconciliation_verified"))
+        elif not gateway and record['reconciliation']=='VERIFIED':conditions.add('reconciliation_verified')
         if len(captured)==2:conditions.add('duplicate_charge')
         if any(x['status']=='FAILED' for x in p): conditions.add('payment_failed')
         if any(x['authorization']=='UNVERIFIED' for x in p):conditions.add('authorization_unverified')
@@ -271,9 +287,12 @@ class OperationalDB:
         # Conflicting critical facts make an old playbook inapplicable even if its required subset is present.
         conflict=(case.issue=='existing_order' and bool(conditions & {'duplicate_charge','authorization_unverified','refund_initiated','fulfillment_review_pending','in_transit'})) or (case.issue in {'payment_order_mismatch','webhook_order_sync','paid_order_unshipped'} and bool(conditions & {'duplicate_charge','authorization_unverified'}))
         conflict=conflict or any(x['amount']!=record['amount'] for x in captured) or len(captured)>2
+        if gateway:
+            conflict=conflict or gateway["amount"]!=record["amount"] or (case.issue=="payment_order_mismatch" and not gateway_mismatch) or (case.issue in {"existing_order","refund_pending","paid_order_unshipped"} and gateway["status"]!="CAPTURED") or (case.issue=="checkout_502" and gateway["status"]!="NOT_CHARGED")
         valid=required<=conditions and not conflict
         finance=[f"Checkout {cid}: INR {record['amount']:,}",* [f"{x['payment_id']}: {x['status']} · INR {x['amount']:,} · authorization {x['authorization']} · refund eligibility {x['refund_eligibility']}" for x in p],* [f"{x['refund_id']}: {x['status']} / settlement {x['settlement']}" for x in refunds]]
-        if not p:finance.append('No payment record')
+        if gateway:finance.append(f"Independent mock gateway {gateway['gateway_id']}: {gateway['status']} · INR {gateway['amount']:,}")
+        if not p:finance.append('No merchant payment record')
         technical=[f"Order {record['order_id'] or 'not created'} · {record['order_status'] or 'NO_ORDER'}",f"Reconciliation: {record['reconciliation']}",* [f"{x['webhook_id']}: {x['event_type']} / {x['status']}" for x in hooks]]
         for key,value in log.items():
             if key not in {'checkout_id'} and value is not None:technical.append(f"{key}: {value}")
@@ -281,7 +300,7 @@ class OperationalDB:
         if not shipments:logistics.append('No shipment record')
         logistics.extend(f"{x['event_at']}: {x['status']}" for x in tracking)
         logistics.extend(f"{x['name']} × {x['quantity']} · INR {x['unit_price']:,} each · stock {x['available']}" for x in lines)
-        by_agent={'finance':{'tables':['checkouts','payments','refunds'],'facts':finance},'technical':{'tables':['orders','technical_logs','webhook_events'],'facts':technical},'logistics':{'tables':['shipments','shipment_events','checkout_items','products','inventory'],'facts':logistics}}
+        by_agent={'finance':{'tables':['checkouts','payments','refunds']+(['gateway_transactions'] if gateway else []),'facts':finance},'technical':{'tables':['orders','technical_logs','webhook_events'],'facts':technical},'logistics':{'tables':['shipments','shipment_events','checkout_items','products','inventory'],'facts':logistics}}
         # Keep condition list identical to the approved policy only after independent SQL validation.
         return {'record':record,'valid':valid,'missing':sorted(required-conditions),'conflict':conflict,'by_agent':by_agent,'conditions':tuple(case.conditions) if valid else tuple(sorted(conditions))}
     def grounded_case(self,ref,template):

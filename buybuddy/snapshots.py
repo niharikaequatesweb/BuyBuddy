@@ -170,7 +170,7 @@ class SnapshotManager:
                 if any(kind not in ("table","index") for _,kind in entries):
                     raise SnapshotError("Unexpected SQLite schema objects")
                 tables={name for name,kind in entries if kind=="table"}
-                if not REQUIRED_TABLES<=tables<=REQUIRED_TABLES|{"customer_accounts","corrective_actions","support_action_receipts","checkout_destinations"} or db.execute("PRAGMA quick_check").fetchone()!=("ok",):
+                if not REQUIRED_TABLES<=tables<=REQUIRED_TABLES|{"customer_accounts","corrective_actions","support_action_receipts","checkout_destinations","gateway_transactions"} or db.execute("PRAGMA quick_check").fetchone()!=("ok",):
                     raise SnapshotError("Snapshot schema or database integrity invalid")
                 if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise SnapshotError("Snapshot relational integrity invalid")

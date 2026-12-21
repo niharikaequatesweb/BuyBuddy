@@ -392,3 +392,9 @@ Tracking messages use the actual simulated shipment state, stored destination,
 ETA and warehouse-hold reason. Unknown delay causes are not invented. The city
 table is included in signed Meko snapshots; older backups remain restorable, and
 old purchases without destination data are not assigned invented destinations.
+
+### Mock gateway checkout and the hackathon benchmark
+
+Customer checkout now presents a signed quote and a separate simulated UPI/card/net-banking payment screen. The server derives prices and destination from validated inputs; no real card numbers, UPI IDs, PINs, or money are accepted. The gateway and commerce payment records are independently represented in SQLite/PostgreSQL. An optional synchronization scenario captures the mock payment but leaves the commerce projection failed. The support agent verifies both ledgers and restores the order with a single, idempotent simulated transaction. Legacy demo orders remain compatible.
+
+Run the 36-ticket rehearsal with `MEKO_SNAPSHOT_ENABLED=false python -m scripts.verify_hackathon_benchmark --local`. The protected actual Meko run uses the configured existing datapack and Groq with isolated temporary SQLite databases, so no live customer records or snapshot capacity are consumed. It includes 15 issue families, 21 repeats, 12 mock-gateway customer checkouts, cross-agent retrieval and scripted human approval/escalation. The report classifies true memory misses and memory-assisted cases by observed retrieval path; an initial case may already be warm. Token counts and timings are actual engine measurements; approval and indexing delays are excluded. The employee benchmark is protected separately from live investigation metrics. Human escalation cases are not counted as completed fixes. No knowledge promotion outside the existing datapack is attempted.

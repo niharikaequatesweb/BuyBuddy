@@ -155,7 +155,7 @@ class Engine:
         human_required=not allow_action or path=="retrieval_error" or (not action and (not case.verified or attempted))
         if path!="retrieval_error" and human_required and not attempted:
             events.append({"agent":primary,"action":"Human review required; no automatic refund" if case.issue in {"duplicate_charge","payment_dispute"} else "Human review required; no automatic action","status":"escalated"})
-        review=path=="first_time" or (path=="memory" and (human_required or (action and matched.get("verified_action")!=ACTION_INFO[action["action_type"]][2])))
+        review=bool(path=="first_time" or (path=="memory" and (human_required or (action and matched.get("verified_action")!=ACTION_INFO[action["action_type"]][2]))))
         if review:
             self.store.ticket(tid,{"case_id":case.id,"template_id":template.id,"agent":primary,"memory_mode":self.memory.mode,
                 "conversation_id":first.conversation_id,"learning":learning_for(case,primary,tid),"human_required":human_required,

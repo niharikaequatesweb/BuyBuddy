@@ -4,6 +4,16 @@ import os
 import re
 root=Path(os.environ.get("SCREENSHOT_DIR", ".state/browser-screenshots"))
 root.mkdir(parents=True, exist_ok=True)
+def pay(page,expected="Payment successful",destination="order"):
+    page.get_by_role("button",name="Continue to payment").click()
+    expect(page.locator("#payment-dialog")).to_be_visible(timeout=15000)
+    expect(page.locator("#payment-form")).to_contain_text("no card details")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.locator("#payment-pay").click()
+    expect(page.locator("#payment-result")).to_contain_text(expected,timeout=15000)
+    expect(page.locator("#payment-result")).to_contain_text("Gateway reference")
+    page.locator("#payment-result").get_by_role("button",name="View my "+destination).click()
+
 with sync_playwright() as p:
     options={"headless":True,"args":["--no-sandbox"]}
     if os.getenv("CHROMIUM_PATH"): options["executable_path"]=os.environ["CHROMIUM_PATH"]
@@ -22,7 +32,7 @@ with sync_playwright() as p:
     page.locator("#customer-form").get_by_role("button",name="Continue as customer").click()
     expect(page.locator("#guest-badge")).to_have_text("browser_guest_checkout")
     page.locator("#delivery-city").select_option("Jaipur")
-    page.get_by_role("button",name="Place demo order").click()
+    pay(page)
     expect(page.locator("#own-orders")).to_contain_text("AeroRun Sneakers",timeout=15000)
     page.locator("#own-orders").get_by_role("button",name="Get help").click()
     expect(page.locator("#chat-window")).to_be_visible()
@@ -153,13 +163,16 @@ with sync_playwright() as p:
     customer.get_by_text("Optional demo scenario").click()
     customer.locator("#demo-scenario").select_option("payment_issue")
     customer.locator("#delivery-city").select_option("Mumbai")
-    customer.get_by_role("button",name="Place demo order").click()
+    pay(customer)
+    expect(customer.locator("#own-orders")).to_contain_text("Payment: Failed")
+    customer.locator("#own-orders").get_by_role("button",name="Get help").click()
     expect(customer.get_by_role("button",name="Restore my order")).to_be_visible(timeout=15000)
     customer.get_by_role("button",name="Restore my order").click()
     expect(customer.locator(".action-receipt")).to_contain_text("Order restored",timeout=15000)
     customer.screenshot(path=str(root/"customer-repair.png"),full_page=True)
     customer.locator(".action-receipt").get_by_role("button",name="View my order").click()
     expect(customer.locator("#own-orders")).to_contain_text("not dispatched")
+    expect(customer.locator("#own-orders")).to_contain_text("Payment: Paid")
     customer.get_by_role("button",name="My account").click()
     customer.get_by_role("button",name="Sign out").click()
     expect(customer.locator("#guest-badge")).to_have_text("Demo guest")
@@ -190,7 +203,8 @@ with sync_playwright() as p:
         guest.locator("#delivery-city").select_option("Jodhpur")
         guest.get_by_text("Optional demo scenario").click()
         guest.locator("#demo-scenario").select_option(outcome)
-        guest.get_by_role("button",name="Place demo order").click()
+        pay(guest,"Payment not taken" if outcome=="technical_issue" else "Payment successful","refund" if outcome=="refund_issue" else "order")
+        guest.locator("#own-refunds" if outcome=="refund_issue" else "#own-orders").get_by_role("button",name="Get help").click()
         expect(guest.locator("#chat-window")).to_be_visible(timeout=15000)
         guest.locator("#chat-input").fill(prompt)
         guest.locator("#chat-send").click()

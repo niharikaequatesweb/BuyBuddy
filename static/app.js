@@ -71,7 +71,7 @@ async function refreshQueue(select){
  try{investigations=await api("/api/investigations");renderQueue();const current=investigations.find(x=>x.ticket_id===selectedId)||investigations[0];
  if(select&&current)showCase(current);
  else if(current&&current.ticket_id===selectedId)$("selected-state").textContent=labelOf(current);
- await refreshMetrics();await refreshMemory();}catch(e){toast(e.message)}
+ await refreshMetrics();await refreshMemory();await refreshBenchmark();}catch(e){toast(e.message)}
 }
 $("queue-filter").onchange=renderQueue;
 async function refreshMetrics(){
@@ -132,3 +132,32 @@ async function refreshStorage(){
 }
 $("storage-refresh").onclick=()=>refreshStorage().catch(e=>toast(e.message));
 $("storage-sync").onclick=async()=>{const button=$("storage-sync");button.disabled=true;try{const d=await api("/api/storage/sync","POST");toast(d.message);showBackup({state:d.state==="synced"?"verified":"pending",message:d.message});await refreshStorage();}catch(e){toast(e.message);button.disabled=false}};
+
+async function refreshBenchmark(){
+ const target=$("benchmark-results"),state=$("benchmark-state");
+ const d=await api("/api/benchmark");
+ target.replaceChildren();
+ if(!d.available){state.textContent="Report pending";target.append(el("p","No completed Meko benchmark is published yet. Live investigation metrics are shown below.","muted"));return}
+ const report=d.report,s=report.summary,cold=s.first_time,repeat=s.memory;
+ state.textContent=report.complete?"Verified Meko run":"Partial Meko run";
+ const header=el("div",undefined,"benchmark-kpis");
+ for(const [name,value,sub] of [["Tickets",s.tickets+" / "+report.expected_tickets,s.issue_families+" distinct issue families"],["Exact repeat reuse",s.repeat_exact,"Same approved learning fingerprint"],["Cross-agent reuse",s.cross_agent,"Receiving agent differs from source"],["Human escalation",s.human_escalations,"Escalation remains unresolved"],["Corrective actions",s.verified_actions,"Verified synthetic state changes"],["New approved learnings",s.new_learnings,"Persisted and read back from Meko"]]){
+  const card=el("div",undefined,"metric");card.append(el("small",name),el("strong",String(value)),el("small",sub));header.append(card);
+ }
+ target.append(header);
+ const comparison=el("div",undefined,"benchmark-compare");
+ const makeTable=()=>{const wrapper=el("div",undefined,"order-scroll"),table=el("table",undefined,"order-table benchmark-table");wrapper.append(table);return {wrapper,table}};
+ const t=makeTable();const th=el("thead"),hr=el("tr");["Median metric","First-time · "+cold.count+" runs","Memory-assisted · "+repeat.count+" runs","Change"].forEach(x=>hr.append(el("th",x)));th.append(hr);t.table.append(th);
+ const body=el("tbody");
+ for(const [name,key,unit] of [["Server time","median_ms"," ms"],["Model tokens","median_tokens",""],["Trace steps","median_steps",""]]){
+  const a=cold[key],b=repeat[key],row=el("tr");let change="—";if(a!=null&&b!=null&&a>0){const n=(1-b/a)*100;change=Math.abs(n).toFixed(1)+"% "+(n>=0?"lower":"higher")}
+  [name,a==null?"Not measured":a+unit,b==null?"Not measured":b+unit,change].forEach(v=>row.append(el("td",String(v))));body.append(row)
+ }t.table.append(body);comparison.append(t.wrapper);
+ const detail=el("p","Existing datapack; "+s.initial_memory_hits+" initial tickets already matched prior memory. Cohorts use actual retrieval paths, not ticket order. Timings exclude approvals and indexing. Token samples: "+cold.token_samples+" first-time, "+repeat.token_samples+" memory-assisted. Human review was exercised by a scripted reviewer, not a real customer-service employee.","muted");
+ comparison.append(detail);
+ if(report.workflow_run){const a=el("a","View GitHub Actions verification run","secondary");a.href="https://github.com/niharikaequatesweb/BuyBuddy/actions/runs/"+encodeURIComponent(report.workflow_run);a.target="_blank";a.rel="noopener noreferrer";comparison.append(a)}
+ target.append(comparison);
+ const all=el("details",undefined,"benchmark-details");const summary=el("summary","Inspect all "+report.rows.length+" ticket traces");all.append(summary);
+ const listing=makeTable(),tr=el("tr");["Ticket / issue","Run","Agent / source","Time","Tokens","Steps","Outcome","Learning ID"].forEach(x=>tr.append(el("th",x)));const h=el("thead");h.append(tr);listing.table.append(h);const tb=el("tbody");
+ for(const r of report.rows){const row=el("tr");const outcome=r.action_completed?"Corrective action verified":r.human_required?"Human review required":r.resolved?"Evidence verified":"Unresolved";const source=r.path==="memory"?agentName(r.source_agent)+" → "+agentName(r.agent):agentName(r.agent);[r.ticket+" · "+r.issue.replaceAll("_"," "),r.phase+" / "+r.path.replaceAll("_"," "),source,r.elapsed_ms+" ms",r.tokens??"Unavailable",r.steps,outcome,r.learning_fingerprint].forEach(x=>row.append(el("td",String(x))));tb.append(row)}listing.table.append(tb);all.append(listing.wrapper);target.append(all)
+}
