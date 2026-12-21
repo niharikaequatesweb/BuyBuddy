@@ -159,7 +159,7 @@ function registerLogisticsRoutes(app, pool) {
       else if (/error|bug|checkout|website|login|crash|technical|not working/.test(q)) agent = "technical";
       else agent = "logistics";
     }
-    const match = message.match(/(?:order\\s*#?\\s*|#)(\\d+)/i) || message.match(/\\b(\\d{1,12})\\b/);
+    const match = message.match(/(?:order\s*#?\s*|#)(\d+)/i) || message.match(/\b(\d{1,12})\b/);
     if (!match) {
       const prompts = {
         finance: "Finance Agent selected. Share the BuyBuddy order ID so I can check the total and any refund fields stored on that order. Payment-provider verification is not connected.",
