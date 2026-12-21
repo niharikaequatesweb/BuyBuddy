@@ -23,3 +23,14 @@ CREATE TABLE IF NOT EXISTS corrective_actions(checkout_id TEXT PRIMARY KEY REFER
 CREATE TABLE IF NOT EXISTS support_action_receipts(checkout_id TEXT PRIMARY KEY REFERENCES checkouts(checkout_id),ticket_id TEXT UNIQUE NOT NULL,action_type TEXT NOT NULL,reference TEXT NOT NULL,completed_at TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS checkout_destinations(checkout_id TEXT PRIMARY KEY REFERENCES checkouts(checkout_id),city TEXT NOT NULL,tier TEXT NOT NULL CHECK(tier IN ('Tier 1','Tier 2')));
+
+CREATE TABLE IF NOT EXISTS shipment_demo_events(
+ event_id TEXT PRIMARY KEY,
+ shipment_id TEXT NOT NULL REFERENCES shipments(shipment_id),
+ status TEXT NOT NULL,
+ location TEXT NOT NULL,
+ latitude REAL NOT NULL,
+ longitude REAL NOT NULL,
+ event_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS op_shipment_demo_events ON shipment_demo_events(shipment_id,event_at);
