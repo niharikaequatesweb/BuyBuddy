@@ -250,7 +250,7 @@ class OperationalDB:
             db.execute("UPDATE shipments SET status='IN_TRANSIT',carrier='BuyBuddy Demo Logistics' WHERE shipment_id=?",(row["shipment_id"],))
             for i,(status,location,lat,lon) in enumerate(route):
                 db.execute("INSERT INTO shipment_demo_events(event_id,shipment_id,status,location,latitude,longitude,event_at) VALUES (?,?,?,?,?,?,?)",
-                    ("DEMO-"+uuid4().hex[:16],row["shipment_id"],status,location,lat,lon,(now+timedelta(hours=i*4)).isoformat()))
+                    ("DEMO-"+uuid4().hex[:16],row["shipment_id"],status,location,lat,lon,(now-timedelta(hours=(len(route)-i-1)*4)).isoformat()))
             return {"order_id":order_id,"shipment_id":row["shipment_id"],"status":"IN_TRANSIT","mode":"demo","simulated":True}
 
     def deliver_demo(self,shipment_id):
