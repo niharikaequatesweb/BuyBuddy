@@ -25,6 +25,8 @@ class DemoLogisticsTests(unittest.TestCase):
         before=self.client.get("/api/logistics/summary")
         self.assertEqual(before.status_code,200,before.text)
         self.assertGreater(before.json()["awaiting_dispatch"],0)
+        visible=self.client.get("/api/logistics/orders").json()["orders"]
+        self.assertTrue(any(row["shipment_status"]=="NOT_DISPATCHED" for row in visible))
         orders=self.client.get("/api/logistics/orders",params={"q":"ORD-00011"}).json()["orders"]
         pending=next(row for row in orders if row["shipment_status"]=="NOT_DISPATCHED")
         dispatched=self.client.post(f"/api/logistics/orders/{pending['order_id']}/dispatch-demo",json={})
