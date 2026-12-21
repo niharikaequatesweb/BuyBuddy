@@ -27,3 +27,16 @@ Copy `.env.example` to `.env` and populate values locally. Never commit `.env` o
 - Start: `npm start`
 - Health: `/api/health`
 - Keep `DATABASE_URL` pointed at the existing BuyBuddy database. No replacement database is required.
+
+
+## Specialist-agent integration adapted from `feature_niharika`
+
+The Node service now includes a small specialist-routing layer inspired by the separate branch's Finance / Technical / Logistics orchestration:
+- **Auto route** sends payment and refund questions to Finance, checkout/error questions to Technical, and delivery questions to Logistics.
+- **Finance Agent** reads the existing order total and refund fields only. It does not claim that a payment was captured or settled because the current connected schema has no payment transaction ledger.
+- **Technical Agent** confirms the order record and stored status only. It does not claim to diagnose checkout or application failures because the Node service does not have the separate branch's `technical_logs`, checkout or gateway tables.
+- **Logistics Agent** uses the existing logistics workflow and tracking endpoints.
+
+API endpoints: `GET /api/agents/capabilities` and `POST /api/agents/chat` with `{ "agent": "auto|finance|technical|logistics", "message": "..." }`.
+
+**Integration boundary:** `feature_niharika` is a separate Python/FastAPI application with a different synthetic operational schema, customer-session model, support-case engine and optional Meko memory adapter. Those Python modules and their SQLite-style schema have not been copied into this Node service or applied to the existing BuyBuddy PostgreSQL database. The branch remains unchanged. Meko shared memory, full Finance/Technical ledgers, customer support-case workflows and their automated tests still require a deliberate schema/API integration; this commit does not claim those systems are live here. No existing database tables are dropped or replaced.
