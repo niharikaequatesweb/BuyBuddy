@@ -212,6 +212,71 @@ class OperationalDB:
             FROM checkouts c LEFT JOIN orders o USING(checkout_id) LEFT JOIN support_tickets s USING(checkout_id)
             WHERE c.checkout_id=? OR o.order_id=? OR s.support_id=?''',(ref,ref,ref)).fetchone()
         return dict(row) if row else None
+    def logistics_summary(self):
+        with closing(self.connect(True)) as db:
+            row=db.execute("""SELECT COUNT(*) total,
+                SUM(CASE WHEN UPPER(status)='NOT_DISPATCHED' THEN 1 ELSE 0 END) awaiting_dispatch,
+                SUM(CASE WHEN UPPER(status)='IN_TRANSIT' THEN 1 ELSE 0 END) in_transit,
+                SUM(CASE WHEN UPPER(status)='DELIVERED' THEN 1 ELSE 0 END) delivered
+                FROM shipments""").fetchone()
+            return {k:int(row[k] or 0) for k in ("total","awaiting_dispatch","in_transit","delivered")} | {"mode":"demo","simulated":True}
+
+    def logistics_orders(self,query=""):
+        with closing(self.connect(True)) as db:
+            pattern="%"+query.strip()+"%"
+            rows=db.execute("""SELECT o.order_id,o.status order_status,s.shipment_id,s.carrier,s.status shipment_status,
+                s.estimated_date,c.amount,c.created_at,COALESCE(d.city,'Demo destination') destination_city
+                FROM shipments s JOIN orders o USING(order_id) JOIN checkouts c USING(checkout_id)
+                LEFT JOIN checkout_destinations d USING(checkout_id)
+                WHERE o.order_id LIKE ? OR s.shipment_id LIKE ? OR COALESCE(d.city,'') LIKE ?
+                ORDER BY c.created_at DESC,o.order_id DESC LIMIT 100""",(pattern,pattern,pattern)).fetchall()
+            return {"orders":[dict(r) for r in rows],"mode":"demo","simulated":True}
+
+    def dispatch_demo(self,order_id):
+        from datetime import datetime,timedelta,timezone
+        from uuid import uuid4
+        route=[
+            ("Picked up · BuyBuddy demo fulfilment centre","Jodhpur",26.2389,73.0243),
+            ("In transit · Demo checkpoint","Pali",25.7711,73.3234),
+            ("Arrived · Demo sorting hub","Ajmer",26.4499,74.6399),
+            ("Out for delivery · Demo hub","Jaipur",26.9124,75.7873),
+        ]
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT s.shipment_id,s.status FROM shipments s JOIN orders o USING(order_id) WHERE o.order_id=?",(order_id,)).fetchone()
+            if not row:raise ValueError("No shipment exists for this order.")
+            if row["status"]!="NOT_DISPATCHED":raise ValueError("Only an order awaiting dispatch can be dispatched in demo mode.")
+            now=datetime.now(timezone.utc)
+            db.execute("UPDATE shipments SET status='IN_TRANSIT',carrier='BuyBuddy Demo Logistics' WHERE shipment_id=?",(row["shipment_id"],))
+            for i,(status,location,lat,lon) in enumerate(route):
+                db.execute("INSERT INTO shipment_demo_events(event_id,shipment_id,status,location,latitude,longitude,event_at) VALUES (?,?,?,?,?,?,?)",
+                    ("DEMO-"+uuid4().hex[:16],row["shipment_id"],status,location,lat,lon,(now+timedelta(hours=i*4)).isoformat()))
+            return {"order_id":order_id,"shipment_id":row["shipment_id"],"status":"IN_TRANSIT","mode":"demo","simulated":True}
+
+    def deliver_demo(self,shipment_id):
+        from datetime import datetime,timezone
+        from uuid import uuid4
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row=db.execute("SELECT status FROM shipments WHERE shipment_id=?",(shipment_id,)).fetchone()
+            if not row:raise ValueError("Shipment not found.")
+            if row["status"]!="IN_TRANSIT":raise ValueError("Only an in-transit demo shipment can be marked delivered.")
+            db.execute("UPDATE shipments SET status='DELIVERED' WHERE shipment_id=?",(shipment_id,))
+            db.execute("INSERT INTO shipment_demo_events(event_id,shipment_id,status,location,latitude,longitude,event_at) VALUES (?,?,?,?,?,?,?)",
+                ("DEMO-"+uuid4().hex[:16],shipment_id,"Delivered · Demo completed","Jaipur",26.9124,75.7873,datetime.now(timezone.utc).isoformat()))
+            return {"shipment_id":shipment_id,"status":"DELIVERED","mode":"demo","simulated":True}
+
+    def track_demo(self,shipment_ref):
+        with closing(self.connect(True)) as db:
+            row=db.execute("""SELECT s.shipment_id,s.order_id,s.carrier,s.status,s.estimated_date,d.city destination_city
+                FROM shipments s JOIN orders o USING(order_id) JOIN checkouts c USING(checkout_id)
+                LEFT JOIN checkout_destinations d USING(checkout_id)
+                WHERE s.shipment_id=? OR s.order_id=? LIMIT 1""",(shipment_ref,shipment_ref)).fetchone()
+            if not row:return None
+            events=db.execute("SELECT status,location,latitude,longitude,event_at FROM shipment_demo_events WHERE shipment_id=? ORDER BY event_at",(row["shipment_id"],)).fetchall()
+            return {"shipment":dict(row),"events":[dict(e) for e in events],"mode":"demo","simulated":True,
+                    "notice":"All tracking events and map coordinates are simulated demonstration data, not live courier GPS."}
+
     def counts(self):
         with closing(self.connect(True)) as db:
             return {table:db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0] for table in TABLES}
