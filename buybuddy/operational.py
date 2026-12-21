@@ -229,7 +229,7 @@ class OperationalDB:
                 FROM shipments s JOIN orders o USING(order_id) JOIN checkouts c USING(checkout_id)
                 LEFT JOIN checkout_destinations d USING(checkout_id)
                 WHERE o.order_id LIKE ? OR s.shipment_id LIKE ? OR COALESCE(d.city,'') LIKE ?
-                ORDER BY c.created_at DESC,o.order_id DESC LIMIT 100""",(pattern,pattern,pattern)).fetchall()
+                ORDER BY CASE WHEN s.status='NOT_DISPATCHED' THEN 0 WHEN s.status='IN_TRANSIT' THEN 1 ELSE 2 END,c.created_at DESC,o.order_id DESC LIMIT 100""",(pattern,pattern,pattern)).fetchall()
             return {"orders":[dict(r) for r in rows],"mode":"demo","simulated":True}
 
     def dispatch_demo(self,order_id):
