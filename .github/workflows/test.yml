@@ -100,3 +100,23 @@ jobs:
           node-version: "22"
       - run: node --test integrations/logistics/test/shared-api.test.js
       - run: node --check static/logistics.js && node --check static/shop.js
+
+  deploy-unified:
+    needs: [backend, docker-browser, postgres, logistics-contract]
+    if: github.event_name == 'push' && github.repository == 'niharikaequatesweb/BuyBuddy' && github.ref == 'refs/heads/integration/hackathon-unified' && contains(github.event.head_commit.message, '[deploy-unified]')
+    environment: niharika-private
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: buybuddy-unified-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Deploy exact verified revision to existing free Render service
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
+        run: python3 scripts/deploy_unified.py

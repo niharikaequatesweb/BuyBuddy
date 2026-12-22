@@ -13,6 +13,7 @@
 <section class="logistics-hero"><div><div class="eyebrow">BUYBUDDY / FULFILMENT</div><h1>Logistics control centre<span>.</span></h1><p>Manage dispatches, follow demo shipment journeys and review delivery events.</p></div><button id="log-refresh" class="secondary">↻ Refresh</button></section>
 <section id="log-auth" class="panel log-auth"><h3>Employee access</h3><p class="muted">Use the same reviewer token configured for your BuyBuddy employee workspace. It is used only for this page session.</p><form id="log-auth-form" class="log-search"><input id="log-token" type="password" autocomplete="off" placeholder="Reviewer token"><button class="approve" type="submit">Unlock logistics</button></form><p id="log-auth-message" class="muted"></p></section>
 <section id="log-content" hidden>
+<p id="log-status" role="status" aria-live="polite" class="muted"></p>
 <div class="log-kpis" id="log-kpis"></div>
 <nav class="log-tabs" aria-label="Logistics sections"><button class="active" data-log-tab="orders">Orders & Dispatch</button><button data-log-tab="tracking">Shipment Tracking</button></nav>
 <section id="log-orders-panel" class="panel log-panel">
