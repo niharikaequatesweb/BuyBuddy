@@ -5,6 +5,7 @@ from contextlib import closing
 from fastapi import HTTPException, Header, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 from .database import connect
+from .logistics_workspace import eligible
 
 class Action(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -65,6 +66,8 @@ def register(app,target,durable_write):
                     if prior["fingerprint"]!=fingerprint: raise HTTPException(409,"Idempotency key conflict")
                     return json.loads(prior["after_json"])
                 before=get(db,oid)
+                try: eligible(db,oid)
+                except ValueError as exc: raise HTTPException(409,str(exc)) from None
                 old=before["status"]
                 if old!=payload.expected_status: raise HTTPException(409,"Shipment status changed")
                 transitions={"pack":({"NOT_DISPATCHED","BOOKED"},"PACKED"),"ship":({"PACKED"},"IN_TRANSIT"),"deliver":({"IN_TRANSIT"},"DELIVERED")}

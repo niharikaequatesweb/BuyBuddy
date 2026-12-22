@@ -393,6 +393,8 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         return {"mode":provider.mode,"records":records,"scope":"Confirmed application writes; not a full provider inventory."}
     from .shared_logistics import register as register_shared_logistics
     register_shared_logistics(app,target,durable_write)
+    from .logistics_workspace import LogisticsWorkspace, register as register_logistics_workspace
+    register_logistics_workspace(app,LogisticsWorkspace(engine.operational),protect,durable_write)
     return app
 app=create_app()
 

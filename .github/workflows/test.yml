@@ -1,9 +1,9 @@
 name: BuyBuddy prototype tests
 on:
   push:
-    branches: [feature_niharika]
+    branches: [feature_niharika, integration/hackathon-unified]
   pull_request:
-    branches: [main]
+    branches: [main, integration/hackathon-unified]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,8 +16,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt pytest
       - run: python -m unittest discover -s tests -v
+      - run: python -m pytest -q tests/test_shared_logistics.py
       - name: Measure isolated local benchmark
         run: python -m scripts.benchmark --pairs 15 --out .state/benchmark-local.json
       - uses: actions/upload-artifact@v4
@@ -47,7 +48,9 @@ jobs:
           pip install playwright
           python -m playwright install --with-deps chromium
       - name: Exercise live container in Chromium
-        run: python scripts/browser_smoke.py
+        run: |
+          python scripts/browser_smoke.py
+          python scripts/unified_browser_smoke.py
       - name: Save browser test screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -86,3 +89,14 @@ jobs:
         env:
           TEST_POSTGRES_URL: postgresql://buybuddy:test-only@localhost:5432/buybuddy_test
         run: python -m unittest discover -s tests -p test_postgres_integration.py -v
+
+
+  logistics-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node --test integrations/logistics/test/shared-api.test.js
+      - run: node --check static/logistics.js && node --check static/shop.js
