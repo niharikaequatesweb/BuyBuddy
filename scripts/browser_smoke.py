@@ -89,6 +89,10 @@ with sync_playwright() as p:
     if benchmark["available"]:
         expect(page.locator("#benchmark-state")).to_have_text("Verified Meko run")
         expect(page.locator("#benchmark-results")).to_contain_text("36 / 36")
+        if benchmark["report"].get("customer_journey_verification",{}).get("complete"):
+            expect(page.locator("#benchmark-results")).to_contain_text("Cross-agent customer journey — verified")
+            expect(page.locator("#benchmark-results")).to_contain_text("Repeat model tokens")
+            expect(page.locator("#benchmark-results")).to_contain_text("Tested revision")
         page.locator(".benchmark-details summary").click()
         expect(page.locator(".benchmark-details tbody tr")).to_have_count(36)
         page.screenshot(path=str(root/"benchmark.png"),full_page=True)

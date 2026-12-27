@@ -140,6 +140,9 @@ async function refreshBenchmark(){
  if(!d.available){state.textContent="Report pending";target.append(el("p","No completed Meko benchmark is published yet. Live investigation metrics are shown below.","muted"));return}
  const report=d.report,s=report.summary,cold=s.first_time,repeat=s.memory;
  state.textContent=report.complete?"Verified Meko run":"Partial Meko run";
+ const provenance=el("p","Measured "+(report.generated_at?new Date(report.generated_at).toLocaleString():"date unavailable")+(report.source_commit?" · Tested revision "+report.source_commit.slice(0,12):""),"muted");
+ target.append(provenance);
+
  const header=el("div",undefined,"benchmark-kpis");
  for(const [name,value,sub] of [["Tickets",s.tickets+" / "+report.expected_tickets,s.issue_families+" distinct issue families"],["Exact repeat reuse",s.repeat_exact,"Same approved learning fingerprint"],["Cross-agent reuse",s.cross_agent,"Receiving agent differs from source"],["Human escalation",s.human_escalations,"Escalation remains unresolved"],["Corrective actions",s.verified_actions,"Verified synthetic state changes"],["New approved learnings",s.new_learnings,"Persisted and read back from Meko"]]){
   const card=el("div",undefined,"metric");card.append(el("small",name),el("strong",String(value)),el("small",sub));header.append(card);
@@ -157,6 +160,16 @@ async function refreshBenchmark(){
  comparison.append(detail);
  if(report.workflow_run){const a=el("a","View GitHub Actions verification run","secondary");a.href="https://github.com/niharikaequatesweb/BuyBuddy/actions/runs/"+encodeURIComponent(report.workflow_run);a.target="_blank";a.rel="noopener noreferrer";comparison.append(a)}
  target.append(comparison);
+ const verified=report.customer_journey_verification;
+ if(verified?.complete){
+  const section=el("div",undefined,"memory-card");
+  section.append(el("strong","Cross-agent customer journey — verified"),el("p","Same paid checkout: Finance verified capture, Technical checked order evidence and Logistics verified dispatch. A separate customer retrieved the exact approved resolution from Meko."));
+  const items=[["Cross-agent checkout journeys",verified.journeys],["Agents verified",verified.agents_verified.length],["Exact repeat reuse",verified.exact_repeat_reuse?"Yes":"No"],["Repeat model tokens",verified.repeat.tokens],["Repeat server time",verified.repeat.elapsed_ms+" ms"],["Independent customer journeys",report.repeat_journey_verification?.complete?report.repeat_journey_verification.journeys:"Not verified"]];
+  const cards=el("div",undefined,"benchmark-kpis");
+  for(const [label,value] of items){const card=el("div",undefined,"metric");card.append(el("small",label),el("strong",String(value)));cards.append(card)}
+  section.append(cards,el("p","Actual Meko, isolated synthetic SQL; simulated payments and dispatch. No live customer database writes during these tests.","muted"));
+  target.append(section);
+ }
  const all=el("details",undefined,"benchmark-details");const summary=el("summary","Inspect all "+report.rows.length+" ticket traces");all.append(summary);
  const listing=makeTable(),tr=el("tr");["Ticket / issue","Run","Agent / source","Time","Tokens","Steps","Outcome","Learning ID"].forEach(x=>tr.append(el("th",x)));const h=el("thead");h.append(tr);listing.table.append(h);const tb=el("tbody");
  for(const r of report.rows){const row=el("tr");const outcome=r.action_completed?"Corrective action verified":r.human_required?"Human review required":r.resolved?"Evidence verified":"Unresolved";const source=r.path==="memory"?agentName(r.source_agent)+" → "+agentName(r.agent):agentName(r.agent);[r.ticket+" · "+r.issue.replaceAll("_"," "),r.phase+" / "+r.path.replaceAll("_"," "),source,r.elapsed_ms+" ms",r.tokens??"Unavailable",r.steps,outcome,r.learning_fingerprint].forEach(x=>row.append(el("td",String(x))));tb.append(row)}listing.table.append(tb);all.append(listing.wrapper);target.append(all)
