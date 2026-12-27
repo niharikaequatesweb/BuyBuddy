@@ -1,0 +1,154 @@
+name: BuyBuddy protected unified 36-ticket benchmark
+on:
+  push:
+    branches: [feature_niharika]
+    paths: [.github/workflows/unified-benchmark-20261227.yml]
+permissions:
+  contents: read
+concurrency:
+  group: buybuddy-unified-benchmark
+  cancel-in-progress: false
+jobs:
+  actual-meko:
+    if: github.repository == 'niharikaequatesweb/BuyBuddy' && github.ref == 'refs/heads/feature_niharika' && contains(github.event.head_commit.message, '[benchmark-unified-20261227]')
+    runs-on: ubuntu-24.04
+    environment: niharika-private
+    timeout-minutes: 25
+    steps:
+      - name: Checkout exact live unified revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4cea6fe01a64ff5f7e4493ae0663c539a9e4bc58
+          persist-credentials: false
+      - name: Verify revision and install dependencies without secrets
+        run: |
+          test "$(git rev-parse HEAD)" = "4cea6fe01a64ff5f7e4493ae0663c539a9e4bc58"
+          python3 -m pip install -r requirements.txt
+      - name: Run all 36 tickets isolated SQL with real Meko and Groq
+        id: benchmark
+        continue-on-error: true
+        env:
+          MEMORY_MODE: meko
+          MEKO_SNAPSHOT_ENABLED: "false"
+          MEKO_URL: https://mcp.mekodata.ai/mcp
+          LLM_BASE_URL: https://api.groq.com/openai/v1
+          LLM_MODEL: openai/gpt-oss-120b
+          MEKO_API_KEY: ${{ secrets.MEKO_API_KEY }}
+          MEKO_DATAPACK_ID: ${{ secrets.MEKO_DATAPACK_ID }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
+        run: python3 -m scripts.verify_hackathon_benchmark
+      - name: Run six customer journeys with actual Meko and only temporary SQL
+        id: journeys
+        continue-on-error: true
+        env:
+          MEMORY_MODE: meko
+          MEKO_SNAPSHOT_ENABLED: "false"
+          MEKO_URL: https://mcp.mekodata.ai/mcp
+          LLM_BASE_URL: https://api.groq.com/openai/v1
+          LLM_MODEL: openai/gpt-oss-120b
+          MEKO_API_KEY: ${{ secrets.MEKO_API_KEY }}
+          MEKO_DATAPACK_ID: ${{ secrets.MEKO_DATAPACK_ID }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
+        run: python3 -m scripts.verify_repeat_journey --isolated
+      - name: Verify paid order single-checkout three-agent trace and exact repeat
+        id: cross
+        continue-on-error: true
+        env:
+          MEMORY_MODE: meko
+          MEKO_SNAPSHOT_ENABLED: "false"
+          MEKO_URL: https://mcp.mekodata.ai/mcp
+          LLM_BASE_URL: https://api.groq.com/openai/v1
+          LLM_MODEL: openai/gpt-oss-120b
+          MEKO_API_KEY: ${{ secrets.MEKO_API_KEY }}
+          MEKO_DATAPACK_ID: ${{ secrets.MEKO_DATAPACK_ID }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          """Test one shared paid-order checkout with all three agents, in isolated SQL."""
+          import contextlib, io, json, logging, os, tempfile
+          from pathlib import Path
+          
+          class TestFailure(Exception): pass
+          def check(ok, message):
+              if not ok: raise TestFailure(message)
+          
+          def main():
+              check(os.environ.get("MEMORY_MODE")=="meko" and os.environ.get("MEKO_SNAPSHOT_ENABLED")=="false", "Unsafe test configuration")
+              check(all(os.getenv(k) for k in ("MEKO_API_KEY","MEKO_DATAPACK_ID","LLM_API_KEY","REVIEW_TOKEN")), "Missing protected credentials")
+              logging.disable(logging.CRITICAL)
+              from buybuddy.app import create_app
+              from fastapi.testclient import TestClient
+              from hashlib import sha256
+              with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as stack:
+                  app=create_app(Path(root)/"cross-agent.sqlite")
+                  emp=stack.enter_context(TestClient(app))
+                  headers={"X-Review-Token":os.environ["REVIEW_TOKEN"]}
+                  def call(client,method,path,body=None,employee=False,expected=200):
+                      r=client.request(method,path,json=body,headers=headers if employee else {})
+                      check(r.status_code==expected,"Unexpected HTTP "+str(r.status_code)+" on "+path.split("/api/review/")[0])
+                      return r.json()
+                  check(call(emp,"GET","/api/config")["memory_mode"]=="meko","Real Meko not configured")
+                  clients=[]
+                  for name in ("cross_agent_customer_a","cross_agent_customer_b"):
+                      c=stack.enter_context(TestClient(app))
+                      check(call(c,"POST","/api/customer/session")["role"]=="guest","Guest session failed")
+                      check(call(c,"POST","/api/customer/enter",{"username":name})["role"]=="customer","Customer sign-in failed")
+                      clients.append(c)
+                  def journey(c,other,city,product):
+                      q=call(c,"POST","/api/customer/payment/quote",{"items":[{"product_id":product,"quantity":1}],"city":city,"outcome":"delivery_issue"})
+                      payment=call(c,"POST","/api/customer/payment/confirm",{"payment_token":q["payment_token"],"method":"upi"})
+                      repeat=call(c,"POST","/api/customer/payment/confirm",{"payment_token":q["payment_token"],"method":"upi"})
+                      ref=payment["checkout_id"]
+                      check(payment["gateway_status"]=="CAPTURED" and repeat["already_completed"] and repeat["gateway_reference"]==payment["gateway_reference"],"Payment capture or idempotency failed")
+                      def order():
+                          return next(x for x in call(c,"GET","/api/customer/orders")["orders"] if x["checkout_id"]==ref)
+                      before=order()
+                      check(before["shipment_status"]=="NOT_DISPATCHED" and before["order_id"] and len(before["payments"])==1,"Seed state not paid and held")
+                      call(other,"POST","/api/customer/chat",{"checkout_id":ref,"message":"Check order"},expected=404)
+                      reply=call(c,"POST","/api/customer/chat",{"checkout_id":ref,"message":"I paid for my order but it has not shipped. Please check payment, checkout and dispatch."})
+                      check(reply.get("corrective_action",{}).get("type")=="release_dispatch","Verified dispatch correction missing")
+                      trace=next((x for x in call(emp,"GET","/api/investigations",employee=True) if x["ticket_id"]==reply["ticket_id"]),{})
+                      metrics=trace.get("metrics",{})
+                      checked={e["agent"] for e in trace.get("events",[]) if e.get("status")=="verified" and e.get("action","").startswith("Read-only")}
+                      check(checked=={"finance","technical","logistics"},"One checkout did not verify all three agents' evidence")
+                      check(metrics.get("memory_mode")=="meko" and metrics.get("action_completed") and trace.get("path") in ("first_time","memory"),"Actual Meko result not verified")
+                      after=order()
+                      check(after["shipment_status"]=="IN_TRANSIT" and after["order_id"]==before["order_id"] and len(after["payments"])==1 and after["destination_city"]==city,"Post-action order or payment integrity failed")
+                      follow=call(c,"POST","/api/customer/chat",{"checkout_id":ref,"ticket_id":reply["ticket_id"],"message":"When will my parcel arrive?"})
+                      check(follow["kind"]=="followup" and follow["ticket_id"]==reply["ticket_id"] and city in follow["reply"],"Contextual tracking follow-up failed")
+                      return trace
+                  a=journey(clients[0],clients[1],"Jaipur","P-001")
+                  if a.get("review_pending"):
+                      denied=call(emp,"POST","/api/review/"+a["ticket_id"],{"approve":True,"verified":False},employee=True)
+                      check(not denied.get("ok") and denied.get("status")=="pending","Approval guard failed")
+                      approved=call(emp,"POST","/api/review/"+a["ticket_id"],{"approve":True,"verified":True,"promote_shared":False},employee=True)
+                      check(approved.get("ok") and approved.get("status") in ("approved","approved_existing"),"Verified synthetic approval failed")
+                      learned=approved["memory"]
+                  else: learned=a.get("memory") or {}
+                  check(learned.get("provider_ref") and learned.get("resolution_id") and learned.get("verified_action"),"Meko approved learning provenance missing")
+                  b=journey(clients[1],clients[0],"Mumbai","P-002")
+                  hit=b.get("memory") or {}
+                  check(b["path"]=="memory" and b["metrics"]["tokens"]==0 and hit.get("resolution_id")==learned["resolution_id"] and not b["review_pending"],"Exact approved prior repair not reused")
+                  def measured(t):
+                      return {"path":t["path"],"tokens":t["metrics"]["tokens"],"elapsed_ms":t["metrics"]["elapsed_ms"],"steps":t["metrics"]["steps"],"agent":t["agent"]}
+                  return {"complete":True,"mode":"meko","synthetic_customers":2,"journeys":2,"agents_verified":["finance","technical","logistics"],"same_checkout_trace":True,"idempotent_gateway":True,"customer_isolation":True,"dispatch_verified":True,"contextual_followup":True,"exact_repeat_reuse":True,"source_agent":hit["source_agent"],"learning_fingerprint":sha256(learned["resolution_id"].encode()).hexdigest()[:12],"first":measured(a),"repeat":measured(b)}
+          
+          if __name__=="__main__":
+              try:
+                  with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                      result=main()
+                  print("CROSS_AGENT_REPORT="+json.dumps(result,separators=(",",":")),flush=True)
+              except TestFailure as exc:
+                  raise SystemExit("FAIL: "+str(exc)) from None
+              except Exception:
+                  raise SystemExit("FAIL: unexpected cross-agent test error; do not repeat uncertain mutation") from None
+          PY
+      - name: Require all test suites successful
+        env:
+          BENCHMARK: ${{ steps.benchmark.outcome }}
+          JOURNEYS: ${{ steps.journeys.outcome }}
+          CROSS: ${{ steps.cross.outcome }}
+        run: test "$BENCHMARK:$JOURNEYS:$CROSS" = "success:success:success"
