@@ -1,0 +1,165 @@
+name: BuyBuddy one-time unified Render release
+on:
+  push:
+    branches: [feature_niharika]
+    paths: [.github/workflows/one-time-unified-release.yml]
+permissions:
+  contents: read
+concurrency:
+  group: buybuddy-unified-release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.repository == 'niharikaequatesweb/BuyBuddy' && github.ref == 'refs/heads/feature_niharika' && contains(github.event.head_commit.message, '[release-unified-20261227]')
+    runs-on: ubuntu-24.04
+    environment: niharika-private
+    timeout-minutes: 30
+    steps:
+      - name: Checkout only the reviewed unified revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4cea6fe01a64ff5f7e4493ae0663c539a9e4bc58
+          persist-credentials: false
+      - name: Verify exact source and install dependencies without secrets
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "4cea6fe01a64ff5f7e4493ae0663c539a9e4bc58"
+          python3 -m pip install -r requirements.txt
+      - name: Verified checkpoint, exact Render deploy and restored data comparison
+        shell: bash
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
+          MEKO_API_KEY: ${{ secrets.MEKO_API_KEY }}
+          MEKO_DATAPACK_ID: ${{ secrets.MEKO_DATAPACK_ID }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import sqlite3
+          import subprocess
+          import tempfile
+          import time
+          from collections import Counter
+          from contextlib import closing
+          from pathlib import Path
+          from scripts import deploy_unified as release
+          from buybuddy.snapshots import MekoArtifacts, SnapshotManager
+
+          SHA = "4cea6fe01a64ff5f7e4493ae0663c539a9e4bc58"
+          def require(ok, msg):
+              if not ok:
+                  raise RuntimeError(msg)
+
+          def verified_checkpoint(manager, path):
+              s = release.public("/api/storage/sync", method="POST", protected=True, timeout=90)
+              require(s.get("state") == "synced" and s.get("namespace") == "buybuddy-niharika" and s.get("latest_hash"), "Meko checkpoint not confirmed; stop")
+              digest = s["latest_hash"]
+              payload = manager.client.get(digest)
+              require(hashlib.sha256(payload).hexdigest() == digest, "Meko checksum mismatch")
+              path.write_bytes(manager._decode(payload))
+              manager._validate(path)
+              return s
+
+          def verify_rows(before, after):
+              def quote(name):
+                  return '"' + name.replace('"', '""') + '"'
+              with closing(sqlite3.connect(before.as_uri()+"?mode=ro", uri=True)) as old, closing(sqlite3.connect(after.as_uri()+"?mode=ro", uri=True)) as new:
+                  old.execute("PRAGMA trusted_schema=OFF")
+                  new.execute("PRAGMA trusted_schema=OFF")
+                  tables = [r[0] for r in old.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+                  for table in tables:
+                      cols = [r[1] for r in old.execute("PRAGMA table_info("+quote(table)+")")]
+                      select = "SELECT "+",".join(map(quote, cols))+" FROM "+quote(table)
+                      original = Counter(old.execute(select))
+                      restored = Counter(new.execute(select))
+                      require(not (original-restored), "Pre-release rows differ; inspect retained Meko checkpoints without automatic rollback")
+                  print("PASS: all pre-release rows and tables preserved in verified restored snapshot; tables="+str(len(tables)), flush=True)
+
+          def main():
+              require(os.getenv("GITHUB_REPOSITORY")==release.REPO and os.getenv("GITHUB_REF")=="refs/heads/feature_niharika" and os.getenv("GITHUB_EVENT_NAME")=="push", "Incorrect trusted workflow origin")
+              require(subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()==SHA, "Incorrect target checkout")
+              require(all(os.getenv(k,"").strip() for k in ("RENDER_API_KEY","REVIEW_TOKEN","MEKO_API_KEY","MEKO_DATAPACK_ID")), "Missing protected credentials")
+              service=release.api()
+              release.check_identity(service,{release.OLD_BRANCH,release.BRANCH})
+              prior_branch=service["branch"]
+              deploys=release.api("/deploys?limit=10")
+              require(isinstance(deploys,list), "Cannot read deploy history")
+              deployments=[x.get("deploy",x) for x in deploys]
+              require(not any(x.get("status") in {"created","queued","build_in_progress","pre_deploy_in_progress","update_in_progress"} for x in deployments),"Deployment already in progress")
+              previous=next((d for d in deployments if d.get("status")=="live"),None)
+              require(previous is not None, "No live source deployment")
+              print("PASS: verified existing free service and pinned revision; no resource creation",flush=True)
+              release.ready_config()
+              with tempfile.TemporaryDirectory() as tmp:
+                  base=Path(tmp)
+                  manager=SnapshotManager(base/"unused.sqlite", MekoArtifacts(os.environ["MEKO_API_KEY"],os.environ["MEKO_DATAPACK_ID"]), "buybuddy-niharika", os.environ["REVIEW_TOKEN"])
+                  before=base/"before.sqlite"
+                  after=base/"after.sqlite"
+                  checkpoint=verified_checkpoint(manager,before)
+                  print("PASS: fresh Meko backup retrieved, signature, SQLite integrity and foreign keys verified",flush=True)
+                  if prior_branch!=release.BRANCH:
+                      changed=release.api("",method="PATCH",body={"branch":release.BRANCH,"autoDeployTrigger":"off"})
+                      release.check_identity(changed,{release.BRANCH})
+                  if previous.get("commit",{}).get("id")!=SHA:
+                      deployment=release.api("/deploys",method="POST",body={"commitId":SHA,"clearCache":"do_not_clear"},expected=(201,202))
+                      dep=deployment.get("id")
+                      require(isinstance(dep,str) and dep.startswith("dep-"),"No deploy ID; inspect before retry")
+                      print("Render accepted exact revision: "+dep,flush=True)
+                      for _ in range(80):
+                          d=release.api("/deploys/"+dep)
+                          state=d.get("status")
+                          if state=="live":
+                              require(d.get("commit",{}).get("id")==SHA,"Wrong live revision")
+                              break
+                          if state in {"build_failed","update_failed","pre_deploy_failed","canceled","deactivated","failed"}:
+                              if prior_branch!=release.BRANCH:
+                                  release.check_identity(release.api("",method="PATCH",body={"branch":prior_branch,"autoDeployTrigger":"off"}),{prior_branch})
+                              raise RuntimeError("Render deployment failed: "+state)
+                          time.sleep(10)
+                      else: raise RuntimeError("Deployment pending; inspect before retry")
+                  else:
+                      print("Exact revision already live; no duplicate deploy",flush=True)
+                  release.ready_config()
+                  # Inspect the restored status before requesting any new database snapshot.
+                  restored=release.public("/api/storage",protected=True)
+                  require(restored.get("restored") is True,"Startup did not report restored state")
+                  verified_checkpoint(manager,after)
+                  verify_rows(before,after)
+                  for route in ("/","/employee","/logistics"):
+                      require(bool(release.public(route,parse=False)),"Missing UI route "+route)
+                  require(bool(release.public("/api/products")),"Catalog unavailable")
+                  cases=release.public("/api/cases",protected=True)
+                  require({c.get("agent") for c in cases}>={"finance","logistics","technical"},"Missing agent catalog")
+                  summary=release.public("/api/logistics/summary",protected=True)
+                  require(summary.get("simulated") and type(summary.get("total")) is int,"Logistics summary unavailable")
+                  require(release.public("/api/benchmark",protected=True).get("available") is True,"Historical benchmark unavailable")
+                  try:
+                      release.public("/api/logistics/summary")
+                  except RuntimeError as exc:
+                      require("HTTP 403" in str(exc),"Unexpected unauthorized access result")
+                  else:
+                      raise RuntimeError("Anonymous access to employee logistics")
+                  live=release.public("/api/check",method="POST",protected=True,timeout=90)
+                  require(live.get("mode")=="meko" and live.get("llm_status")=="ok","Live provider check failed")
+                  print("PASS: exact unified revision live; three agent catalog, storefront, employee and logistics routes, authorization and actual LLM verified",flush=True)
+                  # No decrypted database or credentials are retained/uploaded.
+          try:
+              main()
+          except RuntimeError as exc:
+              raise SystemExit("FAIL: "+str(exc)) from None
+          except Exception:
+              raise SystemExit("FAIL: unexpected release error; inspect service state before retry; no automatic database rollback") from None
+          PY
+      - name: Exercise all three agents against actual Meko with temporary SQL only
+        env:
+          MEMORY_MODE: meko
+          MEKO_SNAPSHOT_ENABLED: "false"
+          MEKO_URL: https://mcp.mekodata.ai/mcp
+          LLM_BASE_URL: https://api.groq.com/openai/v1
+          LLM_MODEL: openai/gpt-oss-120b
+          MEKO_API_KEY: ${{ secrets.MEKO_API_KEY }}
+          MEKO_DATAPACK_ID: ${{ secrets.MEKO_DATAPACK_ID }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
+        run: python3 -m scripts.verify_support_isolated
