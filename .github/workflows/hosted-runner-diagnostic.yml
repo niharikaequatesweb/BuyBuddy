@@ -1,0 +1,17 @@
+name: Hosted runner availability diagnostic
+on:
+  push:
+    branches: [ci/hosted-runner-diagnostic-20261230]
+permissions:
+  contents: read
+jobs:
+  standard-24:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "Standard GitHub-hosted Ubuntu 24.04 runner assigned"
+  standard-22:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "Standard GitHub-hosted Ubuntu 22.04 runner assigned"
