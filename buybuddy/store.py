@@ -30,6 +30,28 @@ class Store:
     def ticket(self, id, payload):
         with self.connect() as db:
             db.execute("INSERT INTO tickets (id,payload,review_state) VALUES (?,?,?)",(id,json.dumps(payload),"pending"))
+    def finalize_investigation(self, id, result, ticket=None):
+        """Publish investigation, metric and optional review queue atomically.
+
+        Operational actions retain their independent idempotent receipts.
+        A failed publish rolls back all three records, never a partial dashboard.
+        """
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if ticket is not None:
+                db.execute("INSERT INTO tickets (id,payload,review_state) VALUES (?,?,?)",
+                           (id,json.dumps(ticket),"pending"))
+            db.execute("INSERT INTO metrics (id,payload) VALUES (?,?)",(id,json.dumps(result["metrics"])))
+            db.execute("INSERT INTO investigations (id,payload) VALUES (?,?)",(id,json.dumps(result)))
+
+    def superseded_learning(self, mode, issue):
+        """Durable tombstones even when a provider retrieves only an old version."""
+        with self.connect() as db:
+            rows=db.execute("SELECT record FROM learning_audit WHERE mode=?",(mode,)).fetchall()
+        records=(json.loads(r[0]) for r in rows)
+        return {r["supersedes"] for r in records if r.get("issue")==issue
+                and isinstance(r.get("supersedes"),str)}
+
     def read_ticket(self, id):
         with self.connect() as db:
             row=db.execute("SELECT payload,review_state FROM tickets WHERE id=?",(id,)).fetchone()
@@ -57,6 +79,16 @@ class Store:
     def record_learning(self, record, result, mode):
         with self.connect() as db:
             db.execute("INSERT INTO learning_audit (id,mode,record) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING",(record["resolution_id"],mode,json.dumps({**record,**result})))
+
+    def complete_learning_review(self, tid, record, result, mode):
+        """Commit the confirmed write audit and review-state transition together."""
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            cur=db.execute("UPDATE tickets SET review_state='approved' WHERE id=? AND review_state='writing'",(tid,))
+            if cur.rowcount!=1:
+                raise RuntimeError("Learning review claim no longer active")
+            db.execute("INSERT INTO learning_audit (id,mode,record) VALUES (?,?,?) ON CONFLICT(id) DO NOTHING",
+                       (record["resolution_id"],mode,json.dumps({**record,**result})))
 
     def learning_audit(self, mode):
         with self.connect() as db:

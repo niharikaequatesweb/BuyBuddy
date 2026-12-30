@@ -179,7 +179,7 @@ class SnapshotTests(unittest.TestCase):
             client.post("/api/customer/session")
             self.assertEqual(client.post("/api/customer/register",json=credentials).status_code,200)
             p=client.post("/api/customer/checkout",json={"items":[{"product_id":"P-002","quantity":1}],"outcome":"refund_issue","city":"Jaipur"}).json()
-            r=client.post("/api/customer/chat",json={"checkout_id":p["checkout_id"],"message":"Please check my refund"}).json()
+            r=client.post("/api/customer/chat",json={"checkout_id":p["checkout_id"],"message":"Please reconcile my pending refund"}).json()
             self.assertTrue(r["saved"],r)
             self.assertEqual(r["corrective_action"]["type"],"reconcile_refund")
             recovered=self.manager("support-actions-recovered.sqlite");recovered.initialize()

@@ -68,6 +68,7 @@ class CustomerTests(unittest.TestCase):
         self.assertEqual(forged.get("/api/customer/orders").status_code,401)
         # Repeated status questions on a repaired checkout are read-only and do
         # not spend mutation quota. New purchases still hit the write budget.
+        self.assertIn("corrective_action",self.chat(self.a,order["checkout_id"],"Please restore my missing order").json())
         for _ in range(8):self.assertEqual(self.chat(self.a,order["checkout_id"]).status_code,200)
         for _ in range(4):self.checkout(self.a)
         self.assertEqual(self.a.post("/api/customer/checkout",json={"items":[{"product_id":"P-001","quantity":1}],"outcome":"normal","city":"Jaipur"}).status_code,429)

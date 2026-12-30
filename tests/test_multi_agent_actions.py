@@ -57,7 +57,7 @@ class MultiAgentActions(unittest.TestCase):
     def test_logistics_dispatch_with_verified_release_and_cross_agent(self):
         ref=self.purchase("delivery_issue")["checkout_id"]
         self.assertEqual(self.row(ref)["shipment_status"],"NOT_DISPATCHED")
-        r=self.ask(ref,"Why hasn't my parcel shipped?")
+        r=self.ask(ref,"Please investigate and release my stuck dispatch.")
         self.assertEqual(r["corrective_action"]["type"],"release_dispatch",r)
         self.assertFalse(r["human_required"])
         self.assertEqual(self.row(ref)["shipment_status"],"IN_TRANSIT")
@@ -74,7 +74,7 @@ class MultiAgentActions(unittest.TestCase):
         cid=self.app.state.engine.operational.connect(True)
         try:owner=cid.execute("SELECT customer_id FROM checkouts WHERE checkout_id=?",(repeat,)).fetchone()[0]
         finally:cid.close()
-        direct=asyncio.run(self.app.state.engine.chat(repeat,category="finance",customer_session=owner))
+        direct=asyncio.run(self.app.state.engine.chat("Please release dispatch "+repeat,category="finance",customer_session=owner))
         self.assertEqual(direct["path"],"memory")
         self.assertEqual(direct["memory"]["source_agent"],"logistics")
         self.assertEqual(direct["corrective_action"]["action_type"],"release_dispatch")
@@ -104,7 +104,7 @@ class MultiAgentActions(unittest.TestCase):
         self.assertEqual(self.row(ref)["refunds"][0]["settlement"],"PENDING")
         with self.app.state.engine.operational.connect() as db:
             db.execute("DELETE FROM webhook_events WHERE checkout_id=? AND event_type='REFUND_SETTLEMENT'",(ref,))
-        r=self.ask(ref,"Please check my refund")
+        r=self.ask(ref,"Please reconcile my pending refund")
         self.assertNotIn("corrective_action",r)
         self.assertTrue(r["human_required"])
         self.assertEqual(self.row(ref)["refunds"][0]["settlement"],"PENDING")

@@ -383,6 +383,16 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
                 raise ValueError("Unexpected report schema")
         except (ValueError,OSError):return {"available":False}
         return {"available":True,"report":report}
+    @app.get("/api/architecture-benchmark")
+    def architecture_benchmark(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        try:
+            report=json.loads((ROOT/"data/benchmarks/architecture-local.json").read_text(encoding="utf-8"))
+            if report.get("schema")!="BuyBuddy/architecture-local-v1" or report.get("mode")!="local":
+                raise ValueError("Unexpected report")
+        except (ValueError,OSError):
+            return {"available":False}
+        return {"available":True,"report":report}
     @app.get("/api/memory")
     def memory_records(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)

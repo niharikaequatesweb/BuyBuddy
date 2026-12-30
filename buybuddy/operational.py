@@ -6,6 +6,7 @@ from pathlib import Path
 from .database import connect, is_postgres
 import uuid
 from .cases import CASES, PLAYBOOKS
+from .ontology import graph
 from .destinations import CITY_TIERS, destination, estimated_date, eta_for_checkout
 
 SCHEMA=Path(__file__).resolve().parent.parent/'data/operational/schema.sql'
@@ -246,7 +247,7 @@ class OperationalDB:
             cid=record['checkout_id']
             p=self._rows(db,'SELECT payment_id,status,amount,"authorization",refund_eligibility FROM payments WHERE checkout_id=? ORDER BY payment_id',cid)
             gateway=db.execute("SELECT gateway_id,status,amount,method FROM gateway_transactions WHERE checkout_id=?",(cid,)).fetchone()
-            refunds=self._rows(db,'SELECT r.refund_id,r.amount,r.status,r.settlement FROM refunds r JOIN payments p USING(payment_id) WHERE p.checkout_id=?',cid)
+            refunds=self._rows(db,'SELECT r.refund_id,r.payment_id,r.amount,r.status,r.settlement FROM refunds r JOIN payments p USING(payment_id) WHERE p.checkout_id=?',cid)
             logs=self._rows(db,'SELECT * FROM technical_logs WHERE checkout_id=? ORDER BY log_id',cid)
             hooks=self._rows(db,'SELECT webhook_id,event_type,status FROM webhook_events WHERE checkout_id=?',cid)
             shipments=self._rows(db,'SELECT s.shipment_id,s.status,s.estimated_date,s.reason,s.carrier FROM shipments s JOIN orders o USING(order_id) WHERE o.checkout_id=?',cid)
@@ -302,7 +303,7 @@ class OperationalDB:
         logistics.extend(f"{x['name']} × {x['quantity']} · INR {x['unit_price']:,} each · stock {x['available']}" for x in lines)
         by_agent={'finance':{'tables':['checkouts','payments','refunds']+(['gateway_transactions'] if gateway else []),'facts':finance},'technical':{'tables':['orders','technical_logs','webhook_events'],'facts':technical},'logistics':{'tables':['shipments','shipment_events','checkout_items','products','inventory'],'facts':logistics}}
         # Keep condition list identical to the approved policy only after independent SQL validation.
-        return {'record':record,'valid':valid,'missing':sorted(required-conditions),'conflict':conflict,'by_agent':by_agent,'conditions':tuple(case.conditions) if valid else tuple(sorted(conditions))}
+        return {'record':record,'valid':valid,'missing':sorted(required-conditions),'conflict':conflict,'by_agent':by_agent,'conditions':tuple(case.conditions) if valid else tuple(sorted(conditions)), 'graph':graph(record,p,refunds,shipments,logs,hooks,gateway)}
     def grounded_case(self,ref,template):
         result=self.evidence(ref,template)
         if not result: return None,None

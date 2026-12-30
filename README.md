@@ -402,3 +402,6 @@ Run the 36-ticket rehearsal with `MEKO_SNAPSHOT_ENABLED=false python -m scripts.
 ## Unified hackathon branch
 
 See [integration decisions and safeguards](docs/unified-branch.md). The employee workspace now links to /logistics, and the shopping assistant offers catalog-based product guidance.
+
+### Evidence-first architecture branch
+See [the architecture contract](docs/ontology-architecture.md) for typed agent responsibilities, evidence ontology, safe corrective actions, learning versioning and the 36-ticket isolated benchmark. Existing Meko history remains intact; the local benchmark and prior actual Meko results are clearly labeled separately.

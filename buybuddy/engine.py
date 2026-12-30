@@ -9,10 +9,16 @@ from .llm import investigate
 from .operational import OperationalDB
 from .support_actions import SupportActions, ACTION_INFO, ISSUE_ACTION, action_reply
 from .conversation import topic
+from .governance import action_intent, resolution_state, usable, versioned_learning
+from .ontology import trace
 
 AGENTS={"finance":"Finance","technical":"Technical","logistics":"Logistics"}
-def best_match(records,case):
-    applicable=[r for r in records if is_applicable(r,case)]
+def best_match(records,case,superseded=()):
+    applicable=[r for r in records if isinstance(r,dict) and is_applicable(r,case) and usable(r,case)]
+    retired=set(superseded) | {r["supersedes"] for r in applicable if r.get("supersedes")}
+    applicable=[r for r in applicable if r["resolution_id"] not in retired]
+    # Governance-aware records take priority over older equivalent guidance.
+    applicable.sort(key=lambda r:r.get("approved_at",""),reverse=True)
     kind=ISSUE_ACTION.get(case.issue)
     expected=ACTION_INFO[kind][2] if kind else None
     return next((r for r in applicable if expected and r.get("verified_action")==expected),None) or next(iter(applicable),None)
@@ -88,8 +94,9 @@ class Engine:
             if claim:reported_count={"thrice":3,"triple":3,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9}.get(claim.group(1).lower())
             if claim and reported_count is None:reported_count=int(claim.group(1))
 
+        retired=self.store.superseded_learning(self.memory.mode,case.issue)
         first=await self.memory.search(case.issue,primary,tid+"-"+primary)
-        matched=best_match(first.records,case) if first.status=="ok" and operational["valid"] else None
+        matched=best_match(first.records,case,retired) if first.status=="ok" and operational["valid"] else None
         events.append({"agent":primary,"action":"Search memory and policies","status":("match" if matched else "miss") if first.status=="ok" else "error","policy_hits":first.policy_hits,"policy_refs":first.policy_refs})
         for specialist in dict.fromkeys((primary,template.agent,template.handoff,*template.collaborators)):
             if specialist:
@@ -114,7 +121,7 @@ class Engine:
             for partner in partners:
                 if collaboration is None:collaboration=partner
                 secondary=await self.memory.search(case.issue,partner,tid+"-"+partner)
-                other=best_match(secondary.records,case) if secondary.status=="ok" else None
+                other=best_match(secondary.records,case,retired) if secondary.status=="ok" else None
                 events.append({"agent":partner,"action":"Handoff: search memory and verify case context","status":("match" if other else "miss") if secondary.status=="ok" else "error","policy_hits":secondary.policy_hits,"policy_refs":secondary.policy_refs})
                 if secondary.status!="ok":
                     path="retrieval_error"
@@ -141,7 +148,11 @@ class Engine:
         action=None
         # A model or memory match can never authorize a mutation: the fixed tools
         # independently verify the owned checkout and synthetic authority.
-        attempted=bool(allow_action and customer_session and case.issue in ISSUE_ACTION and operational["record"]["source"]=="store")
+        intent=action_intent(message,case.issue)
+        attempted=bool(allow_action and intent=="support_request" and customer_session and case.issue in ISSUE_ACTION
+                       and operational["record"]["source"]=="store" and not reported_count)
+        if customer_session and case.issue in ISSUE_ACTION and not attempted and path!="retrieval_error":
+            events.append({"agent":primary,"action":"No mutation: request is read-only or not authorized","status":"read_only"})
         if path in {"first_time","memory"} and attempted:
             action=self.actions.execute(operational["record"]["checkout_id"],customer_session,tid,case.issue)
             if action:
@@ -152,22 +163,26 @@ class Engine:
                 performer=ACTION_INFO[ISSUE_ACTION[case.issue]][0]
                 events.append({"agent":performer,"action":"Automatic correction blocked; current evidence or authority needs review","status":"escalated"})
                 answer="I checked the available records, but I can't safely complete this correction from the verified evidence. I've flagged it for a specialist. Please don't repeat the payment or refund request."
-        human_required=not allow_action or path=="retrieval_error" or (not action and (not case.verified or attempted))
+        human_required=not allow_action or intent=="human" or path=="retrieval_error" or (not action and (not case.verified or attempted or case.issue=="delivery_delay"))
         if path!="retrieval_error" and human_required and not attempted:
             events.append({"agent":primary,"action":"Human review required; no automatic refund" if case.issue in {"duplicate_charge","payment_dispute"} else "Human review required; no automatic action","status":"escalated"})
         review=bool(path=="first_time" or (path=="memory" and (human_required or (action and matched.get("verified_action")!=ACTION_INFO[action["action_type"]][2]))))
+        ticket_payload=None
         if review:
-            self.store.ticket(tid,{"case_id":case.id,"template_id":template.id,"agent":primary,"memory_mode":self.memory.mode,
+            ticket_payload={"case_id":case.id,"template_id":template.id,"agent":primary,"memory_mode":self.memory.mode,
                 "conversation_id":first.conversation_id,"learning":learning_for(case,primary,tid),"human_required":human_required,
-                "suggested_step":matched.get("next_step",0) if matched else llm.get("choice",0)})
+                "suggested_step":matched.get("next_step",0) if matched else llm.get("choice",0)}
+        outcome=resolution_state(case,path,action,human_required)
         elapsed=round((time.perf_counter()-start)*1000,2)
         metric={"ticket_id":tid,"case_id":case.id,"agent":primary,"issue":case.issue,"path":path,
             "memory_mode":self.memory.mode,"elapsed_ms":elapsed,"tokens":llm["tokens"],"llm_status":llm["status"],
-            "llm_used":llm["used"],"steps":len(events),"action_completed":bool(action),"resolved":allow_action and path!="retrieval_error" and (bool(action) or (case.verified and not attempted))}
-        self.store.add_metric(tid,metric)
+            "llm_used":llm["used"],"steps":len(events),"action_completed":bool(action),
+            "resolution_state":outcome,"resolved":outcome in {"verified_action","verified_status"},
+            "evidence_verified":bool(operational["valid"]), "cross_agent_memory":bool(matched and matched.get("source_agent")!=primary),
+            "intent":intent}
         result={"kind":"case","ticket_id":tid,"case_id":case.id,"agent":primary,"collaboration":collaboration,
             "path":path,"reply":answer,"evidence":list(case.evidence),"events":events,"memory":matched,
-            "operational":operational,"review_pending":review,"human_required":human_required,"review_record":learning_for(case,primary,tid) if review else None,
+            "operational":operational,"decision":trace(case,primary,operational,events,outcome,intent,matched),"review_pending":review,"human_required":human_required,"review_record":learning_for(case,primary,tid) if review else None,
             "llm":llm,"metrics":metric,"followup":followup,"synthetic":True,"next_steps":list(NEXT_STEPS[case.issue]),"suggested_step":llm.get("choice",0),"reported_charge_count":reported_count}
         if action:
             result["corrective_action"]=action
@@ -176,7 +191,7 @@ class Engine:
             result["action_blocked"]=True
             result["reply"]=answer
         if customer_session:result["customer_session"]=customer_session
-        self.store.save_investigation(tid,result)
+        self.store.finalize_investigation(tid,result,ticket_payload)
         return result
     async def review(self,tid,approve,verified,next_step=None,review_note=None,promote_shared=False):
         async with self.review_lock:
@@ -224,10 +239,11 @@ class Engine:
             if search.status!="ok":
                 self.store.set_review(tid,"writing","pending")
                 return {"ok":False,"status":"pending","message":"Could not verify whether the learning already exists. No write attempted."}
-            existing=best_match(search.records,case)
+            existing=best_match(search.records,case,self.store.superseded_learning(self.memory.mode,case.issue))
             if existing and (next_step is None or existing.get("next_step",0)==next_step) and (not review_note or existing.get("review_note")==review_note) and (not repaired or existing.get("verified_action")==learning["verified_action"]):
                 self.store.set_review(tid,"writing","approved_existing")
                 return {"ok":True,"status":"approved_existing","message":"An applicable approved learning already exists; no duplicate write.","memory":existing}
+            learning=versioned_learning(learning,existing if repaired or not (existing and existing.get("verified_action")) else None)
             try:
                 result=await self.memory.add(learning,payload["agent"],payload["conversation_id"])
             except Exception:
@@ -239,8 +255,7 @@ class Engine:
                     result["promotion_status"]=await self.memory.promote(result.get("provider_ref"))
                 except Exception:
                     result["promotion_status"]="unconfirmed"
-            self.store.record_learning(learning,result,self.memory.mode)
-            self.store.set_review(tid,"writing","approved")
+            self.store.complete_learning_review(tid,learning,result,self.memory.mode)
             return {"ok":True,"status":"approved","message":"Approved reusable learning stored in "+self.memory.mode+"."+(" Shared knowledge promotion: "+result["promotion_status"]+"." if "promotion_status" in result else ""),"memory":{**learning,**result}}
     def metrics(self):
         events=self.store.metrics()
@@ -250,5 +265,14 @@ class Engine:
             tokens=[x["tokens"] for x in rows if x["tokens"] is not None and x["llm_status"] in ("ok","skipped","invalid_output")]
             buckets[path]={"count":len(rows),"median_ms":round(statistics.median(x["elapsed_ms"] for x in rows),2) if rows else None,
                            "median_steps":statistics.median([x["steps"] for x in rows if "steps" in x]) if any("steps" in x for x in rows) else None,"median_tokens":statistics.median(tokens) if tokens else None,"measured_token_runs":len(tokens),"min_ms":min((x["elapsed_ms"] for x in rows),default=None),"max_ms":max((x["elapsed_ms"] for x in rows),default=None),"verified_count":sum(x["resolved"] for x in rows),"model_calls":sum(x["llm_used"] for x in rows)}
-        return {"summary":buckets,"runs":[x for x in events if x["memory_mode"]==self.memory.mode]}
+        runs=[x for x in events if x["memory_mode"]==self.memory.mode]
+        outcomes={}
+        for row in runs:
+            # Historic metrics lack the new evidence contract; don't reinterpret them.
+            state=row.get("resolution_state","legacy_unclassified")
+            outcomes[state]=outcomes.get(state,0)+1
+        return {"summary":buckets,"runs":runs,"outcomes":outcomes,
+                "cross_agent_memory_count":sum(bool(r.get("cross_agent_memory")) for r in runs),
+                "verified_actions":outcomes.get("verified_action",0),
+                "metric_contract":"BuyBuddy/decision-v1"}
 

@@ -1,7 +1,7 @@
 name: BuyBuddy prototype tests
 on:
   push:
-    branches: [feature_niharika, integration/hackathon-unified]
+    branches: [feature_niharika, integration/hackathon-unified, architecture/ontology-driven-agents]
   pull_request:
     branches: [main, integration/hackathon-unified]
   workflow_dispatch:
@@ -21,6 +21,12 @@ jobs:
       - run: python -m pytest -q tests/test_shared_logistics.py
       - name: Measure isolated local benchmark
         run: python -m scripts.benchmark --pairs 15 --out .state/benchmark-local.json
+      - name: Run controlled 36-ticket architecture benchmark
+        run: python -m scripts.architecture_benchmark --out .state/architecture-local.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buybuddy-architecture-benchmark
+          path: .state/architecture-local.json
       - uses: actions/upload-artifact@v4
         with:
           name: buybuddy-local-benchmark
