@@ -52,3 +52,32 @@ The workflow does not reuse or clear the production Meko datapack. In the existi
 A push with both `[verify-meko-architecture]` and `[deploy-architecture]` markers requests the gated release. The four standard CI jobs must succeed before protected Meko verification. The release job accepts only the completed actual-Meko artifact for the same SHA and workflow run. It verifies the existing free service, snapshots the current state, authenticates and validates the signed backup on the ephemeral runner, and compares all prior table-row fingerprints with the restored live snapshot. Raw snapshots and fingerprints never appear in logs or artifacts. No data reset, deletion, credential replacement, new infrastructure or plan change occurs. If preflight is uncertain, release stops; if post-release verification fails, preserve both backups and inspect the live state before any retry. A second run on a partially written test datapack must not be used as a cold control.
 
 The actual Meko report will be available as a sanitized GitHub Actions artifact (`buybuddy-architecture-meko-verified`) after a successful run. The existing historical Meko report remains distinct; do not label local results as actual Meko.
+
+## Existing datapack: expanded 60-ticket verification (one authorized free run)
+
+The new retrieval-only job replaces the dedicated empty-datapack prerequisite for
+this release. It exercises the 36 original tickets, six extra scenarios each for
+Finance, Technical and Logistics, and two independent three-agent same-checkout
+journeys (six tickets). The extra cases vary the actual existing fixture evidence,
+status-only intent, claim discrepancy, approval gate and corrective receipts; they
+do not invent support for new operational issue families. All 15 existing issue
+families are covered. Actual provider searches can produce hits or misses; an
+existing hit is never artificially suppressed to manufacture a cold comparison.
+
+Only conversation creation (labeled benchmark metadata), memory search and
+knowledge-base search are allowed at transport level. No memory_add, promotion,
+deletion, production orders, or learning approvals are performed. Temporary SQL
+records, simulated gateway payments and receipts never leave the runner. The
+local fixture simulation is clearly separate. No fresh-learning or causal
+cold/warm savings claim is made; no cold metrics if no misses were observed.
+Free quota was explicitly confirmed for this run; no paid upgrades or new resources.
+
+Commit markers [verify-existing60] and [deploy-existing60] trigger the protected
+existing-datapack test and gated release. The artifact is sanitized and exact SHA
+and run validated. Four ordinary CI jobs must also pass. The existing Render
+service and free plan are verified, old signed snapshots retained, and prior rows
+compared before and after release. On the exact live revision, a signed report is
+appended to the existing op_meta table (no schema migration). The protected
+employee dashboard reads it separately from local and historical reports; signed
+publication and backup readback must both succeed. Do not retry uncertain provider
+or release writes. A reviewer token alone cannot publish evidence.

@@ -393,6 +393,49 @@ def create_app(store_path=None,memory=None,snapshot_manager=None):
         except (ValueError,OSError):
             return {"available":False}
         return {"available":True,"report":report}
+    @app.get("/api/benchmark/verified60")
+    def verified60(x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        from .benchmark_contract import validate
+        with store.connect() as db:
+            row=db.execute("SELECT value FROM op_meta WHERE key LIKE 'buybuddy_benchmark60:%' ORDER BY key DESC LIMIT 1").fetchone()
+        if not row:return {"available":False}
+        try:report=validate(json.loads(row[0]))
+        except (ValueError,TypeError,KeyError):return {"available":False}
+        return {"available":True,"report":report}
+    @app.post("/api/benchmark/verified60")
+    async def publish_verified60(request:Request,x_review_token:str|None=Header(default=None)):
+        protect(x_review_token)
+        from .benchmark_contract import validate,canonical,sign
+        # A reviewer token alone cannot publish benchmark evidence. The release
+        # uses the existing Meko credential to authenticate its sanitized report.
+        key=os.getenv("MEKO_API_KEY","")
+        revision=os.getenv("RENDER_GIT_COMMIT","")
+        if provider.mode!="meko" or not snapshots or not key or not revision:
+            raise HTTPException(409,"Verified release publishing unavailable.")
+        raw=await request.body()
+        if len(raw)>120000:raise HTTPException(413,"Benchmark report too large.")
+        try:
+            payload=json.loads(raw)
+            if set(payload)!={"report","signature"}:raise ValueError()
+            report=validate(payload["report"],sha=revision)
+            signature=payload["signature"]
+            if not isinstance(signature,str) or not hmac.compare_digest(signature,sign(report,key)):
+                raise ValueError()
+        except (ValueError,TypeError,KeyError,OverflowError):
+            raise HTTPException(400,"Invalid signed benchmark report.") from None
+        ident="buybuddy_benchmark60:"+report["workflow_run"].zfill(20)+":"+revision
+        encoded=canonical(report).decode()
+        async def append():
+            # Append to existing metadata table so both old and new versions
+            # can restore the database. Never modify an existing report.
+            with store.connect() as db:
+                db.execute("INSERT INTO op_meta (key,value) VALUES (?,?) ON CONFLICT(key) DO NOTHING",(ident,encoded))
+                existing=db.execute("SELECT value FROM op_meta WHERE key=?",(ident,)).fetchone()
+                if not existing or existing[0]!=encoded:
+                    raise HTTPException(409,"This run already has different evidence.")
+            return {"ok":True,"source_commit":revision,"workflow_run":report["workflow_run"]}
+        return await durable_write(append)
     @app.get("/api/memory")
     def memory_records(x_review_token:str|None=Header(default=None)):
         protect(x_review_token)

@@ -152,6 +152,24 @@ async function refreshBenchmark(){
  const target=$("benchmark-results"),state=$("benchmark-state");
  const d=await api("/api/benchmark");
  target.replaceChildren();
+ const actual=await api("/api/benchmark/verified60");
+ if(actual.available){
+  const r=actual.report,s=r.summary,section=el("section",undefined,"memory-card"),cards=el("div",undefined,"benchmark-kpis");
+  section.append(el("strong","New architecture · verified 60-ticket actual Meko benchmark"),el("p",`Measured ${new Date(r.generated_at).toLocaleString()} · revision ${r.source_commit.slice(0,12)} · existing Meko datapack, isolated synthetic checkout data. No learning records added; labeled retrieval conversations only.`,"muted"));
+  for(const [label,value,sub] of [["Tickets",s.tickets+" / 60","15 existing issue families, 24 additional scenarios"],["Memory hits",s.memory.count,"Actual approved memory reuse"],["Exact repeat reuse",s.repeat_exact,"Same existing approved fingerprint"],["Cross-agent memory",s.cross_agent,"Source specialist differs from receiving specialist"],["Verified actions",s.verified_actions,"Independent synthetic corrective receipts"],["Human reviews",s.human_escalations,"Not counted as resolved"],["Full customer journeys",s.complete_journeys,"Same checkout, all 3 specialists"],["New learning writes",s.new_learnings,"Production learning unchanged"]]){
+   const c=el("div",undefined,"metric");c.append(el("small",label),el("strong",String(value)),el("small",sub));cards.append(c)
+  }
+  section.append(cards);
+  const table=el("table",undefined,"order-table benchmark-table"),wrap=el("div",undefined,"order-scroll"),head=el("thead"),tr=el("tr");
+  ["Measured metric","Observed first-time ("+s.first_time.count+")","Memory-assisted ("+s.memory.count+")"].forEach(v=>tr.append(el("th",v)));head.append(tr);table.append(head);
+  const tb=el("tbody");
+  for(const [label,k,unit] of [["Median server time","median_ms"," ms"],["Median model tokens","median_tokens",""],["Median trace steps","median_steps",""]]){
+   const row=el("tr");[label,s.first_time[k]==null?"Not observed":s.first_time[k]+unit,s.memory[k]==null?"Not observed":s.memory[k]+unit].forEach(v=>row.append(el("td",String(v))));tb.append(row)
+  }table.append(tb);wrap.append(table);section.append(wrap,el("p",s.first_time.count===0?"No cold misses were observed in this existing datapack; no cold-vs-warm savings claim is made.": "Observed cohorts are not controlled cold/warm pairs; no causal cost-savings claim is made.","muted"));
+  const details=el("details",undefined,"benchmark-details"), list=el("table",undefined,"order-table"),listWrap=el("div",undefined,"order-scroll"),lh=el("thead"),lr=el("tr");
+  ["Ticket / scenario","Agent","Memory path","Outcome","Time","Tokens"].forEach(v=>lr.append(el("th",v)));lh.append(lr);list.append(lh);const lb=el("tbody");for(const x of r.rows){const row=el("tr");[x.ticket+" · "+x.scenario,agentName(x.agent),x.path.replaceAll("_"," "),x.resolution_state.replaceAll("_"," "),x.elapsed_ms+" ms",x.tokens??"Not measured"].forEach(v=>row.append(el("td",String(v))));lb.append(row)}list.append(lb);listWrap.append(list);details.append(el("summary","Inspect all 60 verified tickets"),listWrap);section.append(details);
+  const a=el("a","View verified GitHub Actions run","secondary");a.href="https://github.com/niharikaequatesweb/BuyBuddy/actions/runs/"+encodeURIComponent(r.workflow_run);a.target="_blank";a.rel="noopener noreferrer";section.append(a);target.append(section);
+ }else{target.append(el("p","60-ticket actual Meko report pending protected verification. Historical and local reports below are not results from this run.","muted"))}
  const local=await api("/api/architecture-benchmark");
  if(local.available){
   const r=local.report,section=el("section",undefined,"memory-card"),cards=el("div",undefined,"benchmark-kpis");
@@ -161,9 +179,9 @@ async function refreshBenchmark(){
   }
   section.append(cards);target.append(section);
  }
- if(!d.available){state.textContent="Report pending";target.append(el("p","No completed Meko benchmark is published yet. Live investigation metrics are shown below.","muted"));return}
+ if(!d.available){state.textContent=actual.available?"Verified 60-ticket Meko run":"Report pending";target.append(el("p","No completed Meko benchmark is published yet. Live investigation metrics are shown below.","muted"));return}
  const report=d.report,s=report.summary,cold=s.first_time,repeat=s.memory;
- state.textContent=report.complete?"Historical Meko run":"Historical partial Meko run";
+ state.textContent=actual.available?"Verified 60-ticket Meko run":report.complete?"Historical Meko run":"Historical partial Meko run";
  const provenance=el("p","Measured "+(report.generated_at?new Date(report.generated_at).toLocaleString():"date unavailable")+(report.source_commit?" · Tested revision "+report.source_commit.slice(0,12):""),"muted");
  target.append(el("strong","Previous architecture · actual Meko report"),provenance);
 
