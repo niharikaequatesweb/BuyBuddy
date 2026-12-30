@@ -39,3 +39,16 @@ The committed local benchmark was measured on 18 isolated pairs (36 investigatio
 
 ## Remaining engineering work
 Real distributed orchestration and replay, an explicit human-action approval system for real financial actions, provider-wide memory revocation/reconciliation, real auth and isolated production tenancy, tracing/alerting and online evaluation are out of scope of this synthetic demo iteration. Never portray scripted reviewer approval as actual employee approval, or fixture diagnosis as customer resolution.
+
+## Protected release gate for the original 36-ticket challenge
+The release workflow runs the same 15 problem families and 36 independent customer/support tickets from the previous benchmark against the decision-v1 architecture. All 15 initial queries must be actual cold retrievals, all 21 repeat tickets must retrieve the exact approved record, and all 12 corrective actions must have independent receipts. The reviewer is scripted; escalation is never counted as a completed action.
+
+The workflow does not reuse or clear the production Meko datapack. In the existing `niharika-private` GitHub environment, configure:
+- `MEKO_TEST_DATAPACK_ID` (secret): a fresh dedicated private test datapack in the existing free/hackathon allowance. Keep `MEKO_DATAPACK_ID` (production) unchanged. Existing Meko key must have access to the test pack.
+- `MEKO_TEST_FREE_QUOTA_CONFIRMED=true` (environment variable): only after confirming both Meko and Groq remain within the free allowance; no paid upgrades.
+- `RENDER_FREE_BUILD_CONFIRMED=true` (environment variable): only after confirming remaining included Render build and bandwidth quota, and no paid pipeline overage (no payment method or zero spend limit). Free instance plan alone does not guarantee zero charges.
+- Existing protected credentials (Render, reviewer, Meko, Groq) stay in the existing environment. If branch restrictions apply, explicitly allow only the architecture branch in addition to the existing trusted branches. No secret values in logs or source.
+
+A push with both `[verify-meko-architecture]` and `[deploy-architecture]` markers requests the gated release. The four standard CI jobs must succeed before protected Meko verification. The release job accepts only the completed actual-Meko artifact for the same SHA and workflow run. It verifies the existing free service, snapshots the current state, authenticates and validates the signed backup on the ephemeral runner, and compares all prior table-row fingerprints with the restored live snapshot. Raw snapshots and fingerprints never appear in logs or artifacts. No data reset, deletion, credential replacement, new infrastructure or plan change occurs. If preflight is uncertain, release stops; if post-release verification fails, preserve both backups and inspect the live state before any retry. A second run on a partially written test datapack must not be used as a cold control.
+
+The actual Meko report will be available as a sanitized GitHub Actions artifact (`buybuddy-architecture-meko-verified`) after a successful run. The existing historical Meko report remains distinct; do not label local results as actual Meko.
