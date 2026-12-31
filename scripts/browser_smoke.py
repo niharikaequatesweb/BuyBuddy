@@ -85,9 +85,15 @@ with sync_playwright() as p:
     scenario("Payment, no order","Do not pay again")
     page.screenshot(path=str(root/"customer.png"),full_page=True)
     copilot("First-time investigation")
+    # The local container cannot publish an actual-Meko release. Verify that
+    # its historical evidence is explicitly distinguished from the pending 60.
+    actual=page.request.get(base+"/api/benchmark/verified60").json()
+    assert actual["available"] is False, "Local smoke must not claim live Meko evidence"
+    expect(page.locator("#benchmark-results")).to_contain_text("60-ticket actual Meko report pending protected verification")
     benchmark=page.request.get(base+"/api/benchmark").json()
     if benchmark["available"]:
-        expect(page.locator("#benchmark-state")).to_have_text("Verified Meko run")
+        expect(page.locator("#benchmark-state")).to_have_text("Historical Meko run" if benchmark["report"]["complete"] else "Historical partial Meko run")
+        expect(page.locator("#benchmark-results")).to_contain_text("Previous architecture · actual Meko report")
         expect(page.locator("#benchmark-results")).to_contain_text("36 / 36")
         if benchmark["report"].get("customer_journey_verification",{}).get("complete"):
             expect(page.locator("#benchmark-results")).to_contain_text("Cross-agent customer journey — verified")

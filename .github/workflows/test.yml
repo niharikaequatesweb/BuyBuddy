@@ -275,3 +275,88 @@ jobs:
           # User explicitly confirmed existing included build/bandwidth and no paid overage.
           RENDER_FREE_BUILD_CONFIRMED: "true"
         run: python -m scripts.deploy_existing60
+
+  # One-time recovery of Run #84: its actual-Meko job passed, but the local
+  # browser asserted the old dashboard label. Do not spend another Meko run.
+  recover-existing60-run84:
+    needs: [backend, docker-browser, postgres, logistics-contract]
+    if: github.event_name == 'push' && github.repository == 'niharikaequatesweb/BuyBuddy' && github.ref == 'refs/heads/architecture/ontology-driven-agents' && contains(github.event.head_commit.message, '[recover-existing60-run84]')
+    environment: niharika-private
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: buybuddy-unified-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require unchanged measured application and release code
+        run: |
+          set -euo pipefail
+          source_sha=36aac16a0daba326b258575f463e84e0c057ea5a
+          git merge-base --is-ancestor "$source_sha" HEAD
+          test "$(git diff --name-only --no-renames "$source_sha" HEAD)" = "$(printf '%s\n' .github/workflows/test.yml scripts/browser_smoke.py)"
+          git diff --exit-code "$source_sha" HEAD -- scripts/deploy_existing60.py buybuddy static
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Verify original run and exact artifact digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, urllib.request
+          base = "https://api.github.com/repos/niharikaequatesweb/BuyBuddy/actions"
+          headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                     "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28"}
+          def get(path):
+              with urllib.request.urlopen(urllib.request.Request(base+path, headers=headers), timeout=30) as r:
+                  return json.load(r)
+          sha = "36aac16a0daba326b258575f463e84e0c057ea5a"
+          run = get("/runs/52809847656")
+          assert run["id"] == 52809847656 and run["run_number"] == 84
+          assert run["head_sha"] == sha and run["head_branch"] == "architecture/ontology-driven-agents"
+          assert run["status"] == "completed"
+          jobs = {j["name"]: j for j in get("/runs/52809847656/jobs?per_page=100")["jobs"]}
+          for key in ("backend", "postgres", "logistics-contract", "verify-existing60"):
+              assert jobs[key]["conclusion"] == "success", key
+          assert jobs["verify-existing60"]["id"] == 163468480996
+          a = get("/artifacts/18278086216")
+          assert a["name"] == "buybuddy-existing60-meko-verified" and not a["expired"]
+          assert a["workflow_run"]["id"] == run["id"] and a["workflow_run"]["head_sha"] == sha
+          assert a["digest"] == "sha256:1744631cd6cb88d1ab9bdd515450e9f62f249c9dd55861275d6f1fb4185c1d25"
+          print("PASS original actual-Meko job, exact source and artifact identity")
+          PY
+          mkdir -p .state/release
+          curl --fail --silent --show-error --location --max-time 60 \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/niharikaequatesweb/BuyBuddy/actions/artifacts/18278086216/zip \
+            -o .state/release/run84.zip
+          echo '1744631cd6cb88d1ab9bdd515450e9f62f249c9dd55861275d6f1fb4185c1d25  .state/release/run84.zip' | sha256sum -c -
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          with ZipFile(".state/release/run84.zip") as archive:
+              assert archive.namelist() == ["existing60.json"]
+              Path(".state/release/existing60.json").write_bytes(archive.read("existing60.json"))
+          PY
+      - name: Deploy exact measured commit, verify old rows and publish signed report
+        env:
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          REVIEW_TOKEN: ${{ secrets.REVIEW_TOKEN }}
+          MEKO_API_KEY: ${{ secrets.MEKO_API_KEY }}
+          MEKO_PRODUCTION_DATAPACK_ID: ${{ secrets.MEKO_DATAPACK_ID }}
+          MEKO_SNAPSHOT_SIGNING_KEY: ${{ secrets.MEKO_SNAPSHOT_SIGNING_KEY }}
+          RENDER_FREE_BUILD_CONFIRMED: "true"
+        run: |
+          # Use the original verified source and provenance, never rewrite the report.
+          env GITHUB_SHA=36aac16a0daba326b258575f463e84e0c057ea5a GITHUB_RUN_ID=52809847656 python -m scripts.deploy_existing60
